@@ -15,7 +15,6 @@ import type {
 	AutocompleteProvider,
 	EditorComponent,
 	Keybinding,
-	KeyId,
 	MarkdownTheme,
 	OverlayHandle,
 	OverlayOptions,
@@ -84,6 +83,7 @@ import type {
 	ExtensionCommandContext,
 	ExtensionContext,
 	ExtensionRunner,
+	ExtensionShortcut,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
@@ -2472,17 +2472,19 @@ export class InteractiveMode {
 			getSystemPromptOptions: () => extensionRunner.createContext().getSystemPromptOptions(),
 		});
 
-		// Set up the extension shortcut handler on the default editor
+		const runShortcut = async (shortcut: ExtensionShortcut) => {
+			try {
+				await shortcut.handler(createContext());
+			} catch (err) {
+				this.showError(`Shortcut handler error: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		};
+
 		this.defaultEditor.onExtensionShortcut = (data: string) => {
-			for (const [shortcutStr, shortcut] of shortcuts) {
-				// Cast to KeyId - extension shortcuts use the same format
-				if (matchesKey(data, shortcutStr as KeyId)) {
-					// Run handler async, don't block input
-					Promise.resolve(shortcut.handler(createContext())).catch((err) => {
-						this.showError(`Shortcut handler error: ${err instanceof Error ? err.message : String(err)}`);
-					});
-					return true;
-				}
+			for (const [key, shortcut] of shortcuts) {
+				if (!matchesKey(data, key)) continue;
+				void runShortcut(shortcut);
+				return true;
 			}
 			return false;
 		};
@@ -3866,14 +3868,20 @@ export class InteractiveMode {
 			}
 
 			case "compaction_end": {
-				if (this.settingsManager.getShowTerminalProgress()) {
+				// Threshold compaction replaces the context inside a turn, without another turn_start.
+				const resumesTurn = event.reason === "threshold" && event.result !== undefined && this.session.isStreaming;
+				if (!resumesTurn && this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
 				}
 				if (this.autoCompactionEscapeHandler) {
 					this.defaultEditor.onEscape = this.autoCompactionEscapeHandler;
 					this.autoCompactionEscapeHandler = undefined;
 				}
-				this.clearStatusIndicator("compaction");
+				if (resumesTurn && this.workingVisible) {
+					this.showWorkingStatusIndicator();
+				} else {
+					this.clearStatusIndicator("compaction");
+				}
 				if (event.aborted) {
 					if (event.reason === "manual") {
 						this.showError("Compaction cancelled");

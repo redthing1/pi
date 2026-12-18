@@ -1,7 +1,9 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Usage } from "@earendil-works/pi-ai/compat";
 import { Container } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, test, vi } from "vitest";
+import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
+import type { AgentSessionEvent } from "../src/core/agent-session.ts";
+import type { ExtensionUIContext } from "../src/core/extensions/index.ts";
 import { type SessionEntry, SessionManager } from "../src/core/session-manager.ts";
 import { CompactionSummaryMessageComponent } from "../src/modes/interactive/components/compaction-summary-message.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -128,91 +130,99 @@ describe("InteractiveMode compaction events", () => {
 		expect(messageMeta.get(items[2])).toEqual({ id: "previous", timestamp: "2025-01-01T00:00:00Z" });
 	});
 
-	test("rebuilds committed placement-aware entries without appending a duplicate summary", async () => {
-		const usage: Usage = {
-			input: 10,
-			output: 20,
-			cacheRead: 30,
-			cacheWrite: 40,
-			totalTokens: 100,
-			cost: { input: 0.01, output: 0.02, cacheRead: 0.03, cacheWrite: 0.065, total: 0.125 },
-		};
-		const fakeThis = {
+	function compactionMode({ isStreaming, workingVisible = true }: { isStreaming: boolean; workingVisible?: boolean }) {
+		const statusContainer = new Container();
+		const setProgress = vi.fn();
+		const mode = {
 			isInitialized: true,
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
-			autoCompactionEscapeHandler: undefined as (() => void) | undefined,
-			autoCompactionLoader: undefined,
-			defaultEditor: {},
-			statusContainer: { clear: vi.fn() },
+			runtimeHost: { session: { isStreaming, settingsManager: { getShowTerminalProgress: () => true } } },
+			ui: { requestRender: vi.fn(), terminal: { setProgress } },
+			options: {},
+			defaultEditor: { setWorkingStatusIndicator: vi.fn() },
+			editor: {},
+			statusContainer,
+			workingVisible,
+			defaultWorkingMessage: "Working",
 			rebuildChatFromMessages: vi.fn(),
 			addMessageToChat: vi.fn(),
 			addCompactionCostNotice: vi.fn(),
-			showError: vi.fn(),
-			showStatus: vi.fn(),
-			clearStatusIndicator: vi.fn(),
-			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
-			settingsManager: { getShowTerminalProgress: () => false },
-			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
+			flushCompactionQueue: vi.fn(),
+			toolExecutionPresenter: { reset: vi.fn() },
 		};
-
-		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
-			this: typeof fakeThis,
-			event: {
-				type: "compaction_end";
-				reason: "manual" | "threshold" | "overflow";
-				result: { tokensBefore: number; summary: string; usage?: Usage } | undefined;
-				aborted: boolean;
-				willRetry: boolean;
-				errorMessage?: string;
-			},
-		) => Promise<void>;
-
-		await handleEvent.call(fakeThis, {
-			type: "compaction_end",
-			reason: "manual",
-			result: { tokensBefore: 123, summary: "summary", usage },
-			aborted: false,
-			willRetry: false,
-		});
-
-		expect(fakeThis.rebuildChatFromMessages).toHaveBeenCalledTimes(1);
-		expect(fakeThis.addMessageToChat).not.toHaveBeenCalled();
-		expect(fakeThis.addCompactionCostNotice).not.toHaveBeenCalled();
-		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
-	});
-
-	test("updates the working state when the same agent run resumes after compaction", async () => {
-		const fakeThis = {
-			isInitialized: true,
-			footer: { invalidate: vi.fn() },
-			programStatus: { handleEvent: vi.fn() },
-			activeStatusIndicator: undefined,
-			workingVisible: true,
-			showWorkingStatusIndicator: vi.fn(),
-			clearStatusIndicator: vi.fn(),
-			settingsManager: { getShowTerminalProgress: () => true },
-			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
+		Object.setPrototypeOf(mode, InteractiveMode.prototype);
+		const interactive = mode as typeof mode & {
+			handleEvent(event: AgentSessionEvent): Promise<void>;
+			createExtensionUIContext(): ExtensionUIContext;
+			clearStatusIndicator(): void;
 		};
-		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
-			this: typeof fakeThis,
-			event: { type: "turn_start" },
-		) => Promise<void>;
+		onTestFinished(() => interactive.clearStatusIndicator());
+		return { mode: interactive, setProgress, text: () => stripAnsi(statusContainer.render(120).join("\n")) };
+	}
 
-		await handleEvent.call(fakeThis, { type: "turn_start" });
+	test.each(["manual", "overflow"] as const)(
+		"%s compaction clears progress and rebuilds the chat without duplicating the summary",
+		async (reason) => {
+			const willRetry = reason === "overflow";
+			const { mode, setProgress, text } = compactionMode({ isStreaming: willRetry });
+			const usage: Usage = {
+				input: 10,
+				output: 20,
+				cacheRead: 30,
+				cacheWrite: 40,
+				totalTokens: 100,
+				cost: { input: 0.01, output: 0.02, cacheRead: 0.03, cacheWrite: 0.04, total: 0.1 },
+			};
+			await mode.handleEvent({ type: "compaction_start", reason });
+			await mode.handleEvent({
+				type: "compaction_end",
+				reason,
+				result: { tokensBefore: 123, summary: "summary", firstKeptEntryId: null, usage },
+				aborted: false,
+				willRetry,
+			});
 
-		expect(fakeThis.ui.terminal.setProgress).toHaveBeenCalledWith(true);
-		expect(fakeThis.showWorkingStatusIndicator).toHaveBeenCalledTimes(1);
-		expect(fakeThis.clearStatusIndicator).not.toHaveBeenCalled();
-		expect(fakeThis.ui.requestRender).toHaveBeenCalledTimes(1);
+			expect(text()).toBe("");
+			expect(setProgress).toHaveBeenLastCalledWith(false);
+			expect(mode.rebuildChatFromMessages).toHaveBeenCalledOnce();
+			expect(mode.addMessageToChat).not.toHaveBeenCalled();
+			expect(mode.addCompactionCostNotice).not.toHaveBeenCalled();
+			expect(mode.flushCompactionQueue).toHaveBeenCalledWith({ willRetry });
+		},
+	);
 
-		fakeThis.workingVisible = false;
-		await handleEvent.call(fakeThis, { type: "turn_start" });
+	test.each([true, false])(
+		"keeps same-turn progress through threshold compaction (visible=%s)",
+		async (workingVisible) => {
+			const { mode, setProgress, text } = compactionMode({ isStreaming: true, workingVisible });
+			const ui = mode.createExtensionUIContext();
+			await mode.handleEvent({ type: "turn_start" });
+			expect(text().includes("Working")).toBe(workingVisible);
 
-		expect(fakeThis.showWorkingStatusIndicator).toHaveBeenCalledTimes(1);
-		expect(fakeThis.clearStatusIndicator).toHaveBeenCalledTimes(1);
-		expect(fakeThis.ui.requestRender).toHaveBeenCalledTimes(2);
-	});
+			await mode.handleEvent({ type: "compaction_start", reason: "threshold" });
+			ui.setWorkingMessage("vllm dec 42");
+			expect(text()).toContain("Auto-compacting... vllm dec 42");
+			ui.setWorkingMessage(undefined);
+			await mode.handleEvent({
+				type: "compaction_end",
+				reason: "threshold",
+				result: { summary: "summary", tokensBefore: 123, firstKeptEntryId: null },
+				aborted: false,
+				willRetry: false,
+			});
+
+			ui.setWorkingMessage("vllm pre 25%");
+			expect(text()).not.toContain("Auto-compacting");
+			expect(text().includes("vllm pre 25%")).toBe(workingVisible);
+			expect(setProgress).not.toHaveBeenCalledWith(false);
+			expect(setProgress).toHaveBeenLastCalledWith(true);
+
+			await mode.handleEvent({ type: "agent_end", messages: [], willRetry: false });
+			expect(setProgress).toHaveBeenLastCalledWith(false);
+			expect(text()).toBe("");
+		},
+	);
 
 	test.each([undefined, "Interrupted by the user."])("routes response aborts through AgentSession (%s)", (reason) => {
 		const abort = vi.fn(async () => {});

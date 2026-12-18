@@ -1,9 +1,11 @@
 import { Editor, type Terminal, TuiMainScreen } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, test, vi } from "vitest";
+import type { ExtensionRunner } from "../src/core/extensions/index.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { getEditorTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { createHarness } from "./suite/harness.ts";
 
 class FakeTerminal implements Terminal {
 	setProgramStatus(): void {}
@@ -35,6 +37,7 @@ type Harness = {
 
 const privateMethods = InteractiveMode.prototype as unknown as {
 	setupKeyHandlers(): void;
+	setupExtensionShortcuts(runner: ExtensionRunner): void;
 	handleCtrlC(this: Harness): void;
 	handleDequeue(this: Harness): void;
 };
@@ -67,6 +70,33 @@ describe("InteractiveMode key handlers", () => {
 		privateMethods.setupKeyHandlers.call(harness);
 		return harness;
 	}
+
+	test("shortcut failures are reported without interrupting subsequent input", async ({ onTestFinished }) => {
+		const handler = vi
+			.fn<() => void | Promise<void>>()
+			.mockImplementationOnce(() => {
+				throw new Error("sync");
+			})
+			.mockRejectedValueOnce(new Error("async"));
+		const h = await createHarness({
+			extensionFactories: [(pi) => pi.registerShortcut("ctrl+b", { handler })],
+		});
+		onTestFinished(h.cleanup);
+		const keybindings = new KeybindingsManager();
+		const editor = new CustomEditor(new TuiMainScreen(new FakeTerminal()), getEditorTheme(), keybindings);
+		const mode = { runtimeHost: h, defaultEditor: editor, keybindings, showError: vi.fn() };
+		Object.setPrototypeOf(mode, InteractiveMode.prototype);
+		privateMethods.setupExtensionShortcuts.call(mode, h.session.extensionRunner);
+
+		editor.handleInput("\x02");
+		expect(handler).toHaveBeenCalledOnce();
+		editor.handleInput("\x02");
+		editor.handleInput("x");
+		expect(editor.getText()).toBe("x");
+		await vi.waitFor(() => expect(mode.showError).toHaveBeenCalledTimes(2));
+		expect(mode.showError).toHaveBeenCalledWith("Shortcut handler error: sync");
+		expect(mode.showError).toHaveBeenCalledWith("Shortcut handler error: async");
+	});
 
 	test.each([false, true])("interrupt reaches extensions while idle and streaming (remapped=%s)", (remapped) => {
 		const h = interruptHarness(remapped);
