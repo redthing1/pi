@@ -149,9 +149,16 @@ export class CustomEditor extends Editor {
 			return;
 		}
 
-		// Follow-up submit (Alt+Enter) - apply the selected autocomplete suggestion just like Enter does
 		const followUpHandler = this.actionHandlers.get("app.message.followUp");
 		if (followUpHandler && this.keybindings.matches(data, "app.message.followUp")) {
+			// A shared completion key must never submit a slash command, even while suggestions are loading.
+			if (
+				this.keybindings.matches(data, "tui.input.tab") &&
+				(this.isShowingAutocomplete() || this.getText().trimStart().startsWith("/"))
+			) {
+				super.handleInput(data);
+				return;
+			}
 			if (this.confirmAutocomplete() === "applied") {
 				return;
 			}

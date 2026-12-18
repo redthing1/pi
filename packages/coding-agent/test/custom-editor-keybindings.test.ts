@@ -1,4 +1,4 @@
-import { setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultEditorTheme } from "../../tui/test/test-themes.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
@@ -79,6 +79,32 @@ describe("CustomEditor selection page keybindings", () => {
 });
 
 describe("CustomEditor follow-up autocomplete confirmation", () => {
+	it("keeps a shared Tab binding for completion on slash commands and follow-up on ordinary text", async () => {
+		const keybindings = new KeybindingsManager({ "app.message.followUp": "tab" });
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme, keybindings);
+		const followUp = vi.fn();
+		editor.onAction("app.message.followUp", followUp);
+		editor.onSubmit = vi.fn();
+		editor.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: "proof" }], process.cwd()));
+
+		for (const ch of "/pro") editor.handleInput(ch);
+		editor.handleInput("\t"); // Suggestions are still loading.
+		expect(followUp).not.toHaveBeenCalled();
+		await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+		editor.handleInput("\t");
+		expect(editor.getText()).toBe("/proof ");
+		expect(editor.isShowingAutocomplete()).toBe(false);
+		expect(followUp).not.toHaveBeenCalled();
+		expect(editor.onSubmit).not.toHaveBeenCalled();
+		editor.handleInput("\r");
+		expect(editor.onSubmit).toHaveBeenCalledWith("/proof");
+
+		editor.setText("next task");
+		editor.handleInput("\t");
+		expect(followUp).toHaveBeenCalledOnce();
+	});
+
 	it("completes a suggested slash command before running follow-up on Alt+Enter", async () => {
 		const keybindings = new KeybindingsManager({
 			"app.message.followUp": "alt+enter",

@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- Fixed Tab running a selected slash command when bound to both autocomplete and follow-up.
 - Restored the working indicator and extension progress when inference continues in the same turn after automatic compaction.
 - Fixed an interactive crash when an extension shortcut throws synchronously.
 - Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged
