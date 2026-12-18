@@ -16,6 +16,7 @@ import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../
 export type { ToolRenderers };
 
 import { formatToolCallWithArgs, getTextOutput as getRenderedTextOutput } from "../../../core/tools/render-utils.ts";
+import { ShellCall, ShellResult } from "../../../core/tools/renderers/bash.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
@@ -217,6 +218,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	setExpanded(expanded: boolean): void {
+		if (this.expanded === expanded) return;
 		this.expanded = expanded;
 		this.updateDisplay();
 	}
@@ -234,6 +236,29 @@ export class ToolExecutionComponent extends Container {
 	setImageWidthCells(width: number): void {
 		this.imageWidthCells = Math.max(1, Math.floor(width));
 		this.updateDisplay();
+	}
+
+	get nativeShell(): boolean {
+		const outcome = this.result?.structuredContent;
+		if (outcome !== undefined && (typeof outcome !== "object" || outcome === null || !("exit_code" in outcome)))
+			return false;
+		return this.callRendererComponent instanceof ShellCall && (!this.result || this.shellResult !== undefined);
+	}
+
+	get shellResult(): ShellResult | undefined {
+		return this.resultRendererComponent instanceof ShellResult ? this.resultRendererComponent : undefined;
+	}
+
+	usesRenderers(renderers: ToolRenderers): boolean {
+		return this.getCallRenderer() === renderers.renderCall && this.getResultRenderer() === renderers.renderResult;
+	}
+
+	get padding(): number {
+		return this.outputPad;
+	}
+
+	get started(): boolean {
+		return this.executionStarted;
 	}
 
 	getPresentationSnapshot(): ToolExecutionSnapshot {

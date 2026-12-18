@@ -1,10 +1,20 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Container, type Terminal, Text, type TUI, TuiMainScreen } from "@earendil-works/pi-tui";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+	Container,
+	getCapabilities,
+	setCapabilities,
+	stripTerminalSequences,
+	type Terminal,
+	Text,
+	type TUI,
+	TuiMainScreen,
+} from "@earendil-works/pi-tui";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createEditToolDefinition } from "../src/core/tools/edit.ts";
-import { computeEditsDiff, type Edit } from "../src/core/tools/edit-diff.ts";
+import * as editDiff from "../src/core/tools/edit-diff.ts";
+import { editRenderers, withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -58,7 +68,7 @@ async function waitForRenderedText(
 	throw new Error(`Timed out waiting for render to include "${expectedText}". Last render:\n${lastRender}`);
 }
 
-function createLargeEdits(lines: string[]): Edit[] {
+function createLargeEdits(lines: string[]): editDiff.Edit[] {
 	const targets = [50, 150, 250, 350, 450, 550, 650, 750, 850, 950];
 	return targets.map((lineNumber) => ({
 		oldText: `${lines[lineNumber - 1]}\n${lines[lineNumber]}\n${lines[lineNumber + 1]}`,
@@ -89,7 +99,7 @@ describe("edit tool TUI rendering", () => {
 		);
 		const lines = (await readFile(filePath, "utf8")).trimEnd().split("\n");
 		const edits = createLargeEdits(lines);
-		const diff = await computeEditsDiff(filePath, edits, process.cwd());
+		const diff = await editDiff.computeEditsDiff(filePath, edits, process.cwd());
 		if ("error" in diff) {
 			throw new Error(diff.error);
 		}
@@ -148,7 +158,45 @@ describe("edit tool TUI rendering", () => {
 		expect(settledRender).toContain("Edited");
 		expect(settledRender).toContain("line 50 changed");
 		expect(settledRender).toContain("line 950 changed");
+		expect(settledRender).toContain("more rows");
+		expect(settledRender).not.toContain("line 550 changed");
 		expect(settledRender).not.toContain("Successfully replaced");
+		component.setExpanded(true);
+		const expanded = component.render(80).join("\n");
+		expect(expanded).toContain("line 550 changed");
+		expect(expanded).not.toContain("more rows");
+	});
+
+	it("renders a remote edit from its result without computing a local preview", () => {
+		const preview = vi.spyOn(editDiff, "computeEditsDiff");
+		const capabilities = getCapabilities();
+		try {
+			setCapabilities({ ...capabilities, hyperlinks: true });
+			const remote = withBuiltInRenderers("edit", { renderShell: "self", renderResult: editRenderers.renderResult });
+			const tool = new ToolExecutionComponent(
+				"edit",
+				"remote",
+				{ path: "packages/fixture/library/src/shared/index.ts", edits: [{ oldText: "old", newText: "fresh" }] },
+				{ argsComplete: true },
+				remote,
+				new TuiMainScreen(new FakeTerminal()),
+				"/synthetic-client",
+			);
+			expect(tool.render(72).join("\n")).toContain("Editing");
+			tool.updateResult({ content: [], details: { diff: "-1 old\n+1 fresh" }, isError: false });
+			const compact = tool.render(45).map((line) => stripTerminalSequences(line));
+			expect(compact.find((line) => line.includes("Edited"))).toContain("Edited packages/…/shared/index.ts +1 −1");
+			tool.setExpanded(true);
+			const rendered = tool.render(72).join("\n");
+			expect(rendered).toContain("Edited");
+			expect(rendered).toContain("packages/fixture/library/src/shared/index.ts");
+			expect(rendered).toContain("fresh");
+			expect(rendered).not.toContain("file://");
+			expect(preview).not.toHaveBeenCalled();
+		} finally {
+			setCapabilities(capabilities);
+			preview.mockRestore();
+		}
 	});
 
 	it("reconstructs the preview from a settled result without argsComplete", async () => {
@@ -163,7 +211,7 @@ describe("edit tool TUI rendering", () => {
 		);
 		const lines = (await readFile(filePath, "utf8")).trimEnd().split("\n");
 		const edits = createLargeEdits(lines).slice(0, 2);
-		const diff = await computeEditsDiff(filePath, edits, process.cwd());
+		const diff = await editDiff.computeEditsDiff(filePath, edits, process.cwd());
 		if ("error" in diff) {
 			throw new Error(diff.error);
 		}

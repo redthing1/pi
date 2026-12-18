@@ -1,4 +1,10 @@
-import { type Component, safeTerminalText, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	safeTerminalText,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import * as Diff from "diff";
 import { getLanguageFromPath, highlightCode, theme } from "../theme/theme.ts";
 
@@ -13,6 +19,23 @@ type DiffRow = {
 		newContent: string;
 	};
 };
+
+const PREVIEW_EDGE_ROWS = 6;
+
+/** Keep one context line on each side of a change and mark gaps between hunks. */
+function previewRows(rows: DiffRow[]): DiffRow[] {
+	const changed = (row?: DiffRow) => row?.kind === "added" || row?.kind === "removed";
+	const preview: DiffRow[] = [];
+	let previous = -1;
+	for (const [i, row] of rows.entries()) {
+		if (row.kind === "ellipsis") continue;
+		if (row.kind === "context" && !changed(rows[i - 1]) && !changed(rows[i + 1])) continue;
+		if (previous >= 0 && previous + 1 < i) preview.push({ kind: "ellipsis", lineNum: "", content: "⋮" });
+		preview.push(row);
+		previous = i;
+	}
+	return preview;
+}
 
 /**
  * Parse diff line to extract prefix, line number, and content.
@@ -89,6 +112,7 @@ function renderIntraLineDiff(oldContent: string, newContent: string): { removedL
 export interface RenderDiffOptions {
 	/** File path used by width-aware diff views for syntax highlighting. */
 	filePath?: string;
+	compact?: boolean;
 }
 
 type DiffLineCounts = {
@@ -183,7 +207,12 @@ export class DiffView implements Component {
 	}
 
 	setDiff(diffText: string, options: RenderDiffOptions = this.options): void {
-		if (this.diffText === diffText && this.options.filePath === options.filePath) return;
+		if (
+			this.diffText === diffText &&
+			this.options.filePath === options.filePath &&
+			this.options.compact === options.compact
+		)
+			return;
 		this.diffText = diffText;
 		this.options = options;
 		this.rows = parseDiffRows(diffText);
@@ -201,7 +230,8 @@ export class DiffView implements Component {
 
 		const language = this.options.filePath ? getLanguageFromPath(this.options.filePath) : undefined;
 		const showGutter = width >= 4;
-		const naturalGutterWidth = showGutter ? Math.max(1, ...this.rows.map((row) => row.lineNum.length)) : 0;
+		const rows = this.options.compact ? previewRows(this.rows) : this.rows;
+		const naturalGutterWidth = showGutter ? rows.reduce((max, row) => Math.max(max, row.lineNum.length), 1) : 0;
 		const indentWidth = width >= 8 ? 4 : 0;
 		const gutterWidth = showGutter ? Math.min(naturalGutterWidth, Math.max(1, width - indentWidth - 3)) : 0;
 		const prefixWidth = showGutter ? indentWidth + gutterWidth + 2 : width >= 2 ? 1 : 0;
@@ -210,7 +240,20 @@ export class DiffView implements Component {
 		const continuationPrefix = " ".repeat(prefixWidth);
 		const rendered: string[] = [];
 
-		for (const row of this.rows) {
+		// Avoid highlighting and wrapping rows that cannot reach either end of the preview.
+		const previewLimit = 2 * PREVIEW_EDGE_ROWS + 1;
+		const fold = this.options.compact && rows.length > previewLimit;
+		const pairBoundaries = new Set<number>();
+		let skipped = 0;
+		for (let index = 0; index < rows.length; index++) {
+			const row = rows[index];
+			if (this.options.compact && row.kind === "added" && row.intraLine)
+				pairBoundaries.add(rendered.length + skipped);
+			if (fold && index === PREVIEW_EDGE_ROWS) {
+				skipped = rows.length - 2 * PREVIEW_EDGE_ROWS;
+				index += skipped - 1;
+				continue;
+			}
 			if (row.kind === "ellipsis") {
 				const line = showGutter
 					? `${indent}${" ".repeat(gutterWidth)} ${theme.fg("muted", row.content)}`
@@ -247,6 +290,16 @@ export class DiffView implements Component {
 		}
 
 		this.cachedWidth = width;
+		const total = rendered.length + skipped;
+		if (this.options.compact && total > previewLimit) {
+			let start = PREVIEW_EDGE_ROWS;
+			let end = total - PREVIEW_EDGE_ROWS;
+			// Never fold between the two halves of a one-line replacement.
+			if (pairBoundaries.has(start)) start--;
+			if (pairBoundaries.has(end)) end++;
+			const hint = theme.fg("muted", `    … ${end - start} more rows`);
+			rendered.splice(start, end - start - skipped, truncateToWidth(hint, width));
+		}
 		this.cachedLines = rendered;
 		return rendered;
 	}

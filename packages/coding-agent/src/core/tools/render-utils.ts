@@ -8,6 +8,7 @@ import {
 	imageFallback,
 	safeTerminalLabel,
 	safeTerminalText,
+	sliceByColumn,
 	Text,
 	truncateToWidth,
 	visibleWidth,
@@ -21,6 +22,27 @@ import type { ToolRenderContext } from "../extensions/types.ts";
 export function shortenPath(path: unknown): string {
 	if (typeof path !== "string") return "";
 	return safeTerminalLabel(shortenHomePath(path));
+}
+
+/** Keep the tool or path prefix and the distinguishing filename or arguments. */
+export function fitLabel(text: string, width: number): string {
+	const columns = visibleWidth(text);
+	if (columns <= width) return text;
+	if (width < 8) return truncateToWidth(text, width, "…");
+	// Prefer whole directory names when there is room for both ends of a path.
+	const first = text.search(/[/\\]/);
+	if (first >= 0) {
+		const prefix = text.slice(0, first + 1);
+		const room = width - visibleWidth(prefix) - 1;
+		if (room >= width / 2) {
+			const tail = sliceByColumn(text, columns - room, room, true);
+			const slash = tail.search(/[/\\]/);
+			if (slash >= 0) return `${prefix}…${tail.slice(slash)}`;
+		}
+	}
+	const start = Math.floor(width / 3);
+	const end = width - start - 1;
+	return `${sliceByColumn(text, 0, start, true)}…${sliceByColumn(text, columns - end, end, true)}`;
 }
 
 export function linkPath(styledText: string, rawPath: string, cwd: string): string {
@@ -200,11 +222,13 @@ export function invalidArgText(theme: Theme): string {
 export function renderToolPath(
 	rawPath: string | null,
 	theme: Theme,
-	cwd: string,
-	options?: { emptyFallback?: string },
+	cwd: string | undefined,
+	options?: { emptyFallback?: string; maxWidth?: number },
 ): string {
 	if (rawPath === null) return invalidArgText(theme);
 	const value = rawPath || options?.emptyFallback;
 	if (!value) return theme.fg("toolOutput", "...");
-	return linkPath(theme.fg("accent", shortenPath(value)), value, cwd);
+	const path = shortenPath(value);
+	const label = theme.fg("accent", options?.maxWidth === undefined ? path : fitLabel(path, options.maxWidth));
+	return cwd === undefined ? label : linkPath(label, value, cwd);
 }

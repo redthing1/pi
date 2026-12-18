@@ -180,6 +180,7 @@ import {
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
+import { ToolInspector } from "./components/tool-inspector.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
@@ -229,6 +230,18 @@ function isEmbeddedStatus(editor: EditorComponent): editor is WorkingStatusEdito
 		editor.embedWorkingStatus === true &&
 		"setWorkingStatusIndicator" in editor &&
 		typeof editor.setWorkingStatusIndicator === "function"
+	);
+}
+
+function onlyToolCalls(message: AssistantMessage): boolean {
+	return (
+		message.stopReason === "toolUse" &&
+		message.content.every(
+			(block) =>
+				block.type === "toolCall" ||
+				(block.type === "text" && !block.text.trim()) ||
+				(block.type === "thinking" && !block.thinking.trim()),
+		)
 	);
 }
 
@@ -785,15 +798,16 @@ export class InteractiveMode {
 					{
 						showImages: this.settingsManager.getShowImages(),
 						imageWidthCells: this.settingsManager.getImageWidthCells(),
+						outputPad: this.outputPad,
 						argsComplete,
 					},
 					this.getRegisteredToolDefinition(toolName),
 					this.ui,
 					this.sessionManager.getCwd(),
 				);
-				component.setExpanded(this.toolOutputExpanded);
 				return component;
 			},
+			inspect: (tool) => this.inspectToolResult(tool),
 			toolsExpanded: () => this.toolOutputExpanded,
 			compactExploration: this.settingsManager.getCompactExploration(),
 		});
@@ -1275,6 +1289,7 @@ export class InteractiveMode {
 					),
 					hint("app.model.select", "to select model"),
 					hint("app.tools.expand", "to expand tools"),
+					hint("app.tools.inspect", "to inspect a result"),
 					hint("app.thinking.toggle", "to expand thinking"),
 					hint("app.editor.external", "for external editor"),
 					rawKeyHint("/", "for commands"),
@@ -3311,6 +3326,7 @@ export class InteractiveMode {
 		this.ui.onDebug = () => this.handleDebugCommand();
 		this.defaultEditor.onAction("app.model.select", () => this.showModelSelector());
 		this.defaultEditor.onAction("app.tools.expand", () => this.toggleToolOutputExpansion());
+		this.defaultEditor.onAction("app.tools.inspect", () => this.inspectToolResult());
 		this.defaultEditor.onAction("app.thinking.toggle", () => this.toggleThinkingBlockVisibility());
 		this.defaultEditor.onAction("app.editor.external", () => void this.handleOpenExternalEditor());
 		this.defaultEditor.onAction(
@@ -3774,6 +3790,7 @@ export class InteractiveMode {
 						this.streamingMessage.errorMessage = errorMessage;
 					}
 					this.streamingComponent.updateContent(this.streamingMessage, false);
+					if (onlyToolCalls(this.streamingMessage)) this.chatContainer.removeChild(this.streamingComponent);
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
 						if (!errorMessage) {
@@ -4247,14 +4264,21 @@ export class InteractiveMode {
 			// Assistant messages need special handling for tool calls
 			if (message.role === "assistant") {
 				const meta = messageMeta?.get(message);
-				this.addMessageToChat(message, {
-					messageId: meta?.id,
-					timestamp: meta?.timestamp,
-				});
+				if (!onlyToolCalls(message))
+					this.addMessageToChat(message, {
+						messageId: meta?.id,
+						timestamp: meta?.timestamp,
+					});
 				// Render tool call components
 				for (const content of message.content) {
 					if (content.type === "toolCall") {
-						this.toolExecutionPresenter.track(content.name, content.id, content.arguments, true);
+						// Replayed edits have a recorded diff. Never compute a preview against today's files.
+						this.toolExecutionPresenter.track(
+							content.name,
+							content.id,
+							content.arguments,
+							content.name !== "edit",
+						);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
 							let errorMessage: string;
@@ -4802,6 +4826,18 @@ export class InteractiveMode {
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
 		}
+	}
+
+	private inspectToolResult(selected?: ToolExecutionComponent): void {
+		const tools = selected ? [selected.getPresentationSnapshot()] : this.toolExecutionPresenter.inspectableTools();
+		if (!tools[0]?.result || tools[0].isPartial) {
+			this.showStatus("No completed tool results");
+			return;
+		}
+		void this.showExtensionCustom<void>(
+			(ui, _theme, _kb, done) => new ToolInspector(tools, () => Math.max(3, ui.terminal.rows - 4), done),
+			{ overlay: true, overlayOptions: { width: "92%", anchor: "center" } },
+		).catch((error) => this.showError(String(error)));
 	}
 
 	private toggleToolOutputExpansion(): void {
@@ -7162,6 +7198,7 @@ export class InteractiveMode {
 | \`${cycleModelForward}\` / \`${cycleModelBackward}\` | Cycle models |
 | \`${selectModel}\` | Open model selector |
 | \`${expandTools}\` | Toggle tool output expansion |
+| \`${this.getAppKeyDisplay("app.tools.inspect")}\` | Inspect a tool result |
 | \`${toggleThinking}\` | Toggle thinking block visibility |
 | \`${externalEditor}\` | Edit message in external editor |
 | \`${copyMessage}\` | Copy selection or last assistant message |

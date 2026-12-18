@@ -13,7 +13,7 @@ import {
 } from "./edit-diff.ts";
 import { type withFileMutationQueue, withFileMutationQueues } from "./file-mutation-queue.ts";
 import { findFile, readCandidates, type ToolPathOperations } from "./path-utils.ts";
-import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
+import { type EditRenderState, editRenderers, localEditRenderers } from "./renderers/edit.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
 const replaceEditSchema = Type.Object(
@@ -227,7 +227,7 @@ export function createEditToolDefinition(
 						editFile,
 					);
 		},
-		...editRenderers,
+		...(options?.operations ? editRenderers : localEditRenderers),
 	};
 }
 

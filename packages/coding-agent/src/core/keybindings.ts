@@ -51,6 +51,7 @@ const APP_KEYBINDINGS = {
 	"app.model.select": { defaultKeys: "ctrl+l", description: "Open model selector" },
 	"app.model.setDefault": { defaultKeys: "ctrl+s", description: "Set default model" },
 	"app.tools.expand": { defaultKeys: "ctrl+o", description: "Toggle tool output" },
+	"app.tools.inspect": { defaultKeys: "alt+o", description: "Inspect a tool result" },
 	"app.thinking.toggle": {
 		defaultKeys: "ctrl+t",
 		description: "Toggle thinking blocks",

@@ -15,6 +15,7 @@ const UNSAFE_PATTERN =
 export interface BashExplorationSummary {
 	label: "Exploring" | "Explored";
 	row: string;
+	readPath?: string;
 }
 
 type ParsedShellExploration = {
@@ -38,7 +39,7 @@ export function formatBashExplorationSummary(options: {
 	if (!parsed) return undefined;
 
 	const label = options.status === "running" ? "Exploring" : "Explored";
-	const outputLabels = fileBasenamesFromOutput(options.output).map(safeTerminalLabel);
+	const outputLabels = parsed.action === "read" ? [] : fileBasenamesFromOutput(options.output).map(safeTerminalLabel);
 	const outputSuffix =
 		outputLabels.length > 0
 			? theme.fg("muted", ` (${outputLabels.slice(0, 5).join(", ")}${outputLabels.length > 5 ? ", ..." : ""})`)
@@ -79,12 +80,13 @@ export function formatBashExplorationSummary(options: {
 		case "read":
 			return {
 				label,
-				row: `${formatAction("Read")} ${theme.fg("accent", formatDisplayPath(parsed.path, "..."))}${outputSuffix}${statusSuffix}`,
+				readPath: parsed.path,
+				row: `${formatAction("Read")} ${theme.fg("accent", formatDisplayPath(parsed.path, "..."))}${statusSuffix}`,
 			};
 	}
 }
 
-function parseReadonlyShellExploration(command: string): ParsedShellExploration | undefined {
+export function parseReadonlyShellExploration(command: string): ParsedShellExploration | undefined {
 	const normalized = stripHarmlessStderrRedirects(command.trim());
 	if (!normalized || UNSAFE_PATTERN.test(normalized)) return undefined;
 

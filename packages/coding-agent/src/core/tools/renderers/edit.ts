@@ -6,8 +6,8 @@
  * definition, so the tool's public shape is unchanged.
  */
 
-import { Box, Container, Spacer, safeTerminalText, Text } from "@earendil-works/pi-tui";
-import { renderDiff } from "../../../modes/interactive/components/diff.ts";
+import { Box, Container, Spacer, safeTerminalText, Text, visibleWidth } from "@earendil-works/pi-tui";
+import { countDiffLines, DiffView, renderDiff } from "../../../modes/interactive/components/diff.ts";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition } from "../../extensions/types.ts";
 import type { EditToolDetails } from "../edit.ts";
@@ -30,13 +30,16 @@ type EditToolResultLike = {
 	details?: EditToolDetails;
 };
 type EditCallRenderComponent = Box & {
+	path: string | null;
+	localCwd?: string;
 	preview?: EditPreview;
 	previewArgsKey?: string;
 	previewPending?: boolean;
 	settledError?: boolean;
 };
 function createEditCallRenderComponent(): EditCallRenderComponent {
-	return Object.assign(new Box(1, 1, (text: string) => text), {
+	return Object.assign(new Box(1, 0), {
+		path: "",
 		preview: undefined as EditPreview | undefined,
 		previewArgsKey: undefined as string | undefined,
 		previewPending: false,
@@ -80,16 +83,6 @@ function getRenderablePreviewInput(args: RenderableEditArgs | undefined): { path
 
 	return null;
 }
-function formatEditCall(
-	settledError: boolean | undefined,
-	args: RenderableEditArgs | undefined,
-	theme: Theme,
-	cwd: string,
-): string {
-	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
-	const title = settledError === undefined ? "Editing" : settledError ? "Failed to edit" : "Edited";
-	return `${theme.fg("toolTitle", theme.bold(title))} ${pathDisplay}`;
-}
 function formatEditResult(
 	args: RenderableEditArgs | undefined,
 	preview: EditPreview | undefined,
@@ -118,44 +111,38 @@ function formatEditResult(
 
 	return undefined;
 }
-function getEditHeaderBg(
-	preview: EditPreview | undefined,
-	settledError: boolean | undefined,
-	theme: Theme,
-): (text: string) => string {
-	if (preview) {
-		if ("error" in preview) {
-			return (text: string) => theme.bg("toolErrorBg", text);
-		}
-		return (text: string) => theme.bg("toolSuccessBg", text);
-	}
-	if (settledError) {
-		return (text: string) => theme.bg("toolErrorBg", text);
-	}
-	return (text: string) => theme.bg("toolPendingBg", text);
-}
 function buildEditCallComponent(
 	component: EditCallRenderComponent,
-	args: RenderableEditArgs | undefined,
 	theme: Theme,
-	cwd: string,
 	outputPad: number,
+	expanded: boolean,
 ): EditCallRenderComponent {
-	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
 	component.setPaddingX(outputPad);
 	component.clear();
-	component.addChild(new Text(formatEditCall(component.settledError, args, theme, cwd), 0, 0));
-
-	if (!component.preview) {
-		return component;
+	const { preview, settledError, path, localCwd } = component;
+	const failed = settledError || (preview && "error" in preview);
+	const bullet = theme.fg(failed ? "error" : "muted", "• ");
+	const title = settledError === undefined ? "Editing" : settledError ? "Failed to edit" : "Edited";
+	const prefix = `${bullet}${theme.fg("toolTitle", theme.bold(title))} `;
+	let counts = "";
+	if (preview && "diff" in preview) {
+		const { added, removed } = countDiffLines(preview.diff);
+		if (added) counts += theme.fg("success", ` +${added}`);
+		if (removed) counts += theme.fg("error", ` −${removed}`);
 	}
-
-	const body =
-		"error" in component.preview
-			? theme.fg("error", safeTerminalText(component.preview.error))
-			: renderDiff(component.preview.diff);
-	component.addChild(new Spacer(1));
-	component.addChild(new Text(body, 0, 0));
+	const header = (maxWidth?: number) => prefix + renderToolPath(path, theme, localCwd, { maxWidth }) + counts;
+	const full = new Text(header(), 0, 0);
+	component.addChild({
+		invalidate: () => full.invalidate(),
+		render(width) {
+			const available = width - visibleWidth(prefix + counts);
+			return expanded || !path || available < 8 ? full.render(width) : [header(available)];
+		},
+	});
+	if (preview) {
+		if ("error" in preview) component.addChild(new Text(theme.fg("error", safeTerminalText(preview.error)), 0, 0));
+		else component.addChild(new DiffView(preview.diff, { compact: !expanded }));
+	}
 	return component;
 }
 function setEditPreview(
@@ -178,10 +165,14 @@ function setEditPreview(
 	return changed;
 }
 
-export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
-	renderCall(args, theme, context) {
+function createEditCallRenderer(local: boolean): NonNullable<ToolDefinition<any, any>["renderCall"]> {
+	return (args, theme, context) => {
 		const component = getEditCallRenderComponent(context.state, context.lastComponent);
-		const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
+		const input = args as RenderableEditArgs | undefined;
+		component.path = str(input?.file_path ?? input?.path);
+		// A relative remote path must never link to the same name on the client.
+		component.localCwd = local ? context.cwd : undefined;
+		const previewInput = getRenderablePreviewInput(input);
 		const argsKey = previewInput ? JSON.stringify({ path: previewInput.path, edits: previewInput.edits }) : undefined;
 
 		if (context.argsComplete && component.previewArgsKey !== argsKey) {
@@ -191,25 +182,31 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 			component.settledError = undefined;
 		}
 
-		if (context.argsComplete && previewInput && !component.preview && !component.previewPending) {
+		if (
+			local &&
+			context.isPartial &&
+			context.argsComplete &&
+			previewInput &&
+			!component.preview &&
+			!component.previewPending
+		) {
 			component.previewPending = true;
 			const requestKey = argsKey;
 			void computeEditsDiff(previewInput.path, previewInput.edits, context.cwd).then((preview) => {
-				if (component.previewArgsKey === requestKey) {
+				if (component.previewArgsKey === requestKey && component.settledError === undefined) {
 					setEditPreview(component, preview, requestKey);
 					context.invalidate();
 				}
 			});
 		}
 
-		return buildEditCallComponent(
-			component,
-			args as RenderableEditArgs | undefined,
-			theme,
-			context.cwd,
-			context.outputPad,
-		);
-	},
+		return buildEditCallComponent(component, theme, context.outputPad, context.expanded);
+	};
+}
+
+// Fallback and remote renderers can show the recorded diff without touching the local workspace.
+export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
+	renderCall: createEditCallRenderer(false),
 	renderResult(result, _options, theme, context) {
 		const callComponent = context.state.callComponent;
 		const previewInput = getRenderablePreviewInput(context.args as RenderableEditArgs | undefined);
@@ -231,13 +228,7 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 				changed = true;
 			}
 			if (changed) {
-				buildEditCallComponent(
-					callComponent,
-					context.args as RenderableEditArgs | undefined,
-					theme,
-					context.cwd,
-					context.outputPad,
-				);
+				buildEditCallComponent(callComponent, theme, context.outputPad, context.expanded);
 			}
 		}
 
@@ -258,3 +249,5 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 		return component;
 	},
 };
+
+export const localEditRenderers = { ...editRenderers, renderCall: createEditCallRenderer(true) };

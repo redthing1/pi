@@ -16,6 +16,7 @@ import {
 	getTextOutput,
 	invalidArgText,
 	renderShellCommand,
+	replaceTabs,
 	startToolTimer,
 	str,
 	toolTimerText,
@@ -24,8 +25,19 @@ import { DEFAULT_MAX_BYTES, formatSize } from "../truncate.ts";
 
 const BASH_PREVIEW_LINES = 5;
 export const BASH_UPDATE_THROTTLE_MS = 100;
+
+// A decorator may replace either slot (e.g. with a background job receipt).
+// Only native pairs can also be presented as compact shell commands.
+export class ShellCall extends Box {}
+
+export class ShellResult extends Box {
+	output = "";
+	warnings: string[] = [];
+	time = "";
+}
+
 function rebuildBashResultRenderComponent(
-	component: Box,
+	component: ShellResult,
 	result: {
 		content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
 		details?: BashToolDetails;
@@ -52,6 +64,9 @@ function rebuildBashResultRenderComponent(
 		}
 	}
 
+	component.output = replaceTabs(output);
+	component.warnings = [];
+	component.time = timerText?.replace(/^(?:Took|Elapsed) /, "") ?? "";
 	if (output) {
 		const styledOutput = output
 			.split("\n")
@@ -76,7 +91,7 @@ function rebuildBashResultRenderComponent(
 	}
 
 	if (truncation?.truncated || fullOutputPath || fullOutputError) {
-		const warnings: string[] = [];
+		const warnings = component.warnings;
 		if (fullOutputPath) {
 			warnings.push(`full output: ${safeTerminalText(fullOutputPath)}`);
 		} else if (fullOutputError) {
@@ -112,7 +127,7 @@ export function createShellRenderers(prompt: string): ToolRenderers {
 		renderCall(rawArgs, theme, context) {
 			const args = rawArgs as { command?: unknown; timeout?: unknown } | undefined;
 			startToolTimer(context);
-			const component = new Box(context.outputPad, 0, (line) => theme.bg("toolPendingBg", line));
+			const component = new ShellCall(context.outputPad, 0, (line) => theme.bg("toolPendingBg", line));
 			component.addChild(new Spacer(1));
 			const command = str(args?.command);
 			component.addChild(
@@ -136,7 +151,9 @@ export function createShellRenderers(prompt: string): ToolRenderers {
 		renderResult(result, options, _theme, context) {
 			const timerText = toolTimerText(context, options.isPartial);
 			const component =
-				(context.lastComponent as Box | undefined) ?? new Box(0, 0, (line) => theme.bg("toolPendingBg", line));
+				context.lastComponent instanceof ShellResult
+					? context.lastComponent
+					: new ShellResult(0, 0, (line) => theme.bg("toolPendingBg", line));
 			component.setPaddingX(context.outputPad);
 			rebuildBashResultRenderComponent(
 				component,

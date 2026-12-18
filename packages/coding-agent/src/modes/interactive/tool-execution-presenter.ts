@@ -1,8 +1,31 @@
 import type { Container } from "@earendil-works/pi-tui";
-import { ExplorationGroupComponent, isExplorationToolSnapshot } from "./components/exploration-group.ts";
-import { ToolExecutionComponent } from "./components/tool-execution.ts";
+import { editRenderers, localEditRenderers } from "../../core/tools/renderers/edit.ts";
+import { CommandGroupComponent } from "./components/command-group.ts";
+import { ExplorationGroupComponent } from "./components/exploration-group.ts";
+import {
+	explorationRenderers,
+	isExplorationToolName,
+	isExplorationToolSnapshot,
+} from "./components/exploration-summary.ts";
+import { ToolExecutionComponent, type ToolExecutionSnapshot } from "./components/tool-execution.ts";
+import { ToolGroup } from "./components/tool-group.ts";
 
 type ToolResult = Parameters<ToolExecutionComponent["updateResult"]>[0];
+
+function groupType(tool: ToolExecutionComponent, compactExploration: boolean) {
+	const snapshot = tool.getPresentationSnapshot();
+	const { toolName } = snapshot;
+	// Keep inline images in the native renderer, including its terminal protocol and sizing.
+	if (snapshot.result?.content.some((block) => block.type === "image")) return;
+	if (isExplorationToolName(toolName)) {
+		return compactExploration && tool.usesRenderers(explorationRenderers[toolName])
+			? ExplorationGroupComponent
+			: undefined;
+	}
+	if ((toolName !== "bash" && toolName !== "powershell") || !tool.nativeShell) return;
+	if (isExplorationToolSnapshot(snapshot)) return compactExploration ? ExplorationGroupComponent : undefined;
+	return CommandGroupComponent;
+}
 
 interface ToolExecutionPresenterOptions {
 	createComponent: (
@@ -13,6 +36,7 @@ interface ToolExecutionPresenterOptions {
 	) => ToolExecutionComponent;
 	toolsExpanded: () => boolean;
 	compactExploration: boolean;
+	inspect?: (tool: ToolExecutionComponent) => void;
 }
 
 export class ToolExecutionPresenter {
@@ -21,9 +45,12 @@ export class ToolExecutionPresenter {
 	private readonly toolsExpanded: ToolExecutionPresenterOptions["toolsExpanded"];
 	private readonly pending = new Map<string, ToolExecutionComponent>();
 	private compactExploration: boolean;
+	private readonly groups = new WeakMap<ToolExecutionComponent, ToolGroup>();
+	private readonly inspect: ToolExecutionPresenterOptions["inspect"];
 
 	constructor(container: Container, options: ToolExecutionPresenterOptions) {
 		this.container = container;
+		this.inspect = options.inspect;
 		this.createComponent = options.createComponent;
 		this.toolsExpanded = options.toolsExpanded;
 		this.compactExploration = options.compactExploration;
@@ -41,23 +68,24 @@ export class ToolExecutionPresenter {
 		let component = this.pending.get(toolCallId);
 		if (component) {
 			component.updateArgs(args);
-			if (argsComplete) component.setArgsComplete();
-			this.promoteIfExploration(component);
-			this.refreshGroup(component);
+			if (argsComplete) {
+				component.setArgsComplete();
+				this.place(component);
+			}
 			return component;
 		}
 
 		component = this.createComponent(toolName, toolCallId, args, argsComplete);
 		this.pending.set(toolCallId, component);
-		this.addComponent(component);
+		this.container.addChild(component);
+		this.place(component);
 		return component;
 	}
 
 	completePendingArguments(): void {
 		for (const component of this.pending.values()) {
 			component.setArgsComplete();
-			this.promoteIfExploration(component);
-			this.refreshGroup(component);
+			this.place(component);
 		}
 	}
 
@@ -69,8 +97,7 @@ export class ToolExecutionPresenter {
 		const component = this.pending.get(toolCallId);
 		if (!component) return;
 		component.updateResult(result, isPartial);
-		this.promoteIfExploration(component);
-		this.refreshGroup(component);
+		if (!isPartial || !component.nativeShell) this.place(component);
 	}
 
 	finish(toolCallId: string, result: ToolResult): void {
@@ -88,90 +115,76 @@ export class ToolExecutionPresenter {
 	}
 
 	setShowImages(show: boolean): void {
-		this.forEachComponent((component) => component.setShowImages(show));
+		for (const child of this.container.children)
+			if (child instanceof ToolGroup || child instanceof ToolExecutionComponent) child.setShowImages(show);
 	}
 
 	setImageWidthCells(width: number): void {
-		this.forEachComponent((component) => component.setImageWidthCells(width));
+		for (const child of this.container.children)
+			if (child instanceof ToolGroup || child instanceof ToolExecutionComponent) child.setImageWidthCells(width);
 	}
 
-	private addComponent(component: ToolExecutionComponent): void {
-		if (!this.compactExploration || !isExplorationToolSnapshot(component.getPresentationSnapshot())) {
-			this.container.addChild(component);
+	private place(tool: ToolExecutionComponent): void {
+		const kind = groupType(tool, this.compactExploration);
+		let current = this.groups.get(tool);
+		const children = this.container.children;
+		if (current && (!kind || !(current instanceof kind))) {
+			// A pending search may finish as a custom result. Restore its position before regrouping.
+			const index = children.indexOf(current);
+			if (index < 0) return;
+			children.splice(index, 1, ...current.tools);
+			for (const member of current.tools) this.groups.delete(member);
+			for (const member of current.tools) this.place(member);
 			return;
 		}
-
-		const last = this.container.children.at(-1);
-		if (last instanceof ExplorationGroupComponent) {
-			last.addTool(component);
+		if (!kind) {
+			tool.setExpanded(this.toolsExpanded());
 			return;
 		}
-
-		const group = new ExplorationGroupComponent();
-		group.setExpanded(this.toolsExpanded());
-		group.addTool(component);
-		this.container.addChild(group);
+		current?.refresh();
+		if (current && current.tools[0] !== tool) return;
+		let index = children.lastIndexOf(current ?? tool);
+		if (index < 0) return;
+		if (!current) {
+			current = new kind(this.inspect);
+			current.setExpanded(this.toolsExpanded());
+			current.addTool(tool);
+			this.groups.set(tool, current);
+			children[index] = current;
+		}
+		if (!current.canJoin) return;
+		// Either neighbour can already be complete when calls finish out of order.
+		const before = children[index - 1];
+		if (before instanceof kind && before.canJoin) {
+			this.merge(before, current);
+			current = before;
+			index--;
+		}
+		const after = children[index + 1];
+		if (after instanceof kind && after.canJoin) this.merge(current, after);
 	}
 
-	private promoteIfExploration(component: ToolExecutionComponent): void {
-		if (!this.compactExploration || !isExplorationToolSnapshot(component.getPresentationSnapshot())) return;
-		if (this.findGroup(component)) return;
-
-		const index = this.container.children.indexOf(component);
-		if (index === -1) return;
-
-		const previous = this.container.children[index - 1];
-		const next = this.container.children[index + 1];
-		if (previous instanceof ExplorationGroupComponent) {
-			this.container.children.splice(index, 1);
-			previous.addTool(component);
-			if (next instanceof ExplorationGroupComponent) {
-				next.forEachTool((tool) => previous.addTool(tool));
-				this.container.removeChild(next);
-			}
-			return;
+	private merge(left: ToolGroup, right: ToolGroup): void {
+		for (const member of right.tools) {
+			left.addTool(member);
+			this.groups.set(member, left);
 		}
-
-		if (next instanceof ExplorationGroupComponent) {
-			this.container.children.splice(index, 1);
-			next.prependTool(component);
-			return;
-		}
-
-		const group = new ExplorationGroupComponent();
-		group.setExpanded(this.toolsExpanded());
-		group.addTool(component);
-		this.container.children[index] = group;
+		this.container.removeChild(right);
 	}
 
-	private findGroup(component: ToolExecutionComponent): ExplorationGroupComponent | undefined {
-		const toolCallId = component.getPresentationSnapshot().toolCallId;
-		return this.container.children.find(
-			(child): child is ExplorationGroupComponent =>
-				child instanceof ExplorationGroupComponent && child.hasTool(toolCallId),
-		);
-	}
-
-	private refreshGroup(component: ToolExecutionComponent): void {
-		const group = this.findGroup(component);
-		if (!group) return;
-		if (isExplorationToolSnapshot(component.getPresentationSnapshot())) {
-			group.refresh();
-			return;
-		}
-		const tools: ToolExecutionComponent[] = [];
-		group.forEachTool((tool) => tools.push(tool));
-		this.container.children.splice(this.container.children.indexOf(group), 1, ...tools);
-		for (const tool of tools) this.promoteIfExploration(tool);
-	}
-
-	private forEachComponent(callback: (component: ToolExecutionComponent) => void): void {
+	inspectableTools(): ToolExecutionSnapshot[] {
+		const tools: ToolExecutionSnapshot[] = [];
 		for (const child of this.container.children) {
-			if (child instanceof ExplorationGroupComponent) {
-				child.forEachTool(callback);
+			if (child instanceof ToolGroup) {
+				for (const tool of child.tools) tools.push(tool.getPresentationSnapshot());
 			} else if (child instanceof ToolExecutionComponent) {
-				callback(child);
+				const snapshot = child.getPresentationSnapshot();
+				const edit =
+					snapshot.toolName === "edit" &&
+					(child.usesRenderers(editRenderers) || child.usesRenderers(localEditRenderers));
+				if (edit || groupType(child, true)) tools.push(snapshot);
 			}
 		}
+		return tools.filter((tool) => tool.result && !tool.isPartial).reverse();
 	}
 }

@@ -21,7 +21,7 @@ export function renderCompactExplorationRows(rows: string[], width: number): str
 	return rows.flatMap((row, index) => renderCompactExplorationRow(row, width, index === 0));
 }
 
-function renderCompactExplorationRow(row: string, width: number, first: boolean): string[] {
+export function renderCompactExplorationRow(row: string, width: number, first: boolean): string[] {
 	const initialPrefix = first ? FIRST_ROW_PREFIX : ROW_PREFIX;
 	const contentWidth = Math.max(1, width - initialPrefix.length);
 	const wrapped = wrapTextWithAnsi(row, contentWidth);

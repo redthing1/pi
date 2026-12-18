@@ -63,7 +63,38 @@ describe("ExplorationGroupComponent", () => {
 		expect(rendered).not.toContain("line two");
 	});
 
-	test("reveals the existing detailed tool output when expanded", () => {
+	test("keeps the right call under a packed filename after reflow", () => {
+		const opened: string[] = [];
+		const group = new ExplorationGroupComponent((tool) => opened.push(tool.getPresentationSnapshot().toolCallId));
+		for (const path of ["文/index.ts", "test/index.ts"]) {
+			const read = createTool("read", path, { path });
+			completeTool(read, "body");
+			group.addTool(read);
+		}
+		for (const width of [60, 26, 60]) {
+			const lines = group.render(width).map((line) => stripAnsi(line));
+			for (const path of ["文/index.ts", "test/index.ts"]) {
+				const y = lines.findIndex((line) => line.includes(path));
+				const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(path)));
+				group.handleMouse({
+					type: "click",
+					button: "left",
+					x,
+					y,
+					width,
+					height: lines.length,
+					screenX: x,
+					screenY: y,
+					shift: false,
+					ctrl: false,
+					alt: false,
+				});
+				expect(opened.at(-1)).toBe(path);
+			}
+		}
+	});
+
+	test("expands paths without rendering the contents of every file", () => {
 		const group = new ExplorationGroupComponent();
 		const read = createTool("read", "read-2", { path: "src/read.ts" });
 		completeTool(read, "line one\nline two");
@@ -74,8 +105,8 @@ describe("ExplorationGroupComponent", () => {
 		const rendered = renderGroup(group);
 		expect(rendered).toContain("Explored");
 		expect(rendered).toContain("src/read.ts");
-		expect(rendered).toContain("line one");
-		expect(rendered).toContain("line two");
+		expect(rendered).not.toContain("line one");
+		expect(rendered).not.toContain("line two");
 	});
 
 	test("coalesces adjacent reads into one compact row while preserving line ranges", () => {
@@ -96,7 +127,7 @@ describe("ExplorationGroupComponent", () => {
 		expect(readRows).toHaveLength(1);
 		expect(readRows[0]).toContain("a.ts:10-12");
 		expect(readRows[0]).toContain("b.ts");
-		expect(readRows[0].match(/\bb\.ts/g)).toHaveLength(1);
+		expect(readRows[0].match(/\bb\.ts/g)).toHaveLength(2);
 	});
 
 	test("preserves mixed exploration order while coalescing only adjacent reads", () => {
@@ -156,6 +187,27 @@ describe("ExplorationGroupComponent", () => {
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(44);
 		}
+	});
+
+	test("uses just enough path to distinguish native and shell reads, without mistaking code for filenames", () => {
+		const group = new ExplorationGroupComponent();
+		const base = "packages/synthetic/library/";
+		const paths = ["src/shared/index.ts", "test/shared/index.ts", "src/shared/index.ts", "docs/intro.md"];
+		for (const [i, path] of paths.entries()) {
+			const tool =
+				i === 1
+					? createTool("bash", String(i), { command: `cat ${base}${path}` })
+					: createTool("read", String(i), { path: base + path });
+			completeTool(tool, 'import { demo } from "./module";\n// a comment from the body');
+			group.addTool(tool);
+		}
+		const compact = renderGroup(group, 48);
+		expect(compact.match(/src\/shared\/index.ts/g)).toHaveLength(2);
+		expect(compact).toContain("Read test/shared/index.ts");
+		expect(compact).toContain("intro.md");
+		expect(compact).not.toMatch(/library|docs\/|module|comment/);
+		group.setExpanded(true);
+		expect(renderGroup(group)).toContain(`$ cat ${base}test/shared/index.ts`);
 	});
 
 	test("summarizes read-only bash exploration commands", () => {
@@ -335,7 +387,7 @@ describe("ExplorationGroupComponent", () => {
 		expect(rendered).toContain("List empty empty");
 	});
 
-	test("shows compact failure state and reveals error details when expanded", () => {
+	test("keeps the failed read and diagnostic visible in both modes", () => {
 		const group = new ExplorationGroupComponent();
 		const read = createTool("read", "read-8", { path: "missing.ts" });
 		failTool(read, "ENOENT: missing.ts");
@@ -344,7 +396,7 @@ describe("ExplorationGroupComponent", () => {
 		const collapsed = renderGroup(group);
 		expect(collapsed).toContain("Explored");
 		expect(collapsed).toContain("Read missing.ts failed");
-		expect(collapsed).not.toContain("ENOENT");
+		expect(collapsed).toContain("ENOENT");
 
 		group.setExpanded(true);
 

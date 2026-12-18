@@ -1,26 +1,23 @@
 import { safeTerminalLabel, truncateToWidth } from "@earendil-works/pi-tui";
-import { invalidArgText, shortenPath, str } from "../../../core/tools/render-utils.ts";
+import { formatReadLineRange, invalidArgText, shortenPath, str } from "../../../core/tools/render-utils.ts";
+import { findRenderers, grepRenderers, lsRenderers, readRenderers } from "../../../core/tools/renderers/index.ts";
 import { theme } from "../theme/theme.ts";
-import { formatBashExplorationSummary } from "./shell-exploration-summary.ts";
+import { formatBashExplorationSummary, parseReadonlyShellExploration } from "./shell-exploration-summary.ts";
 import type { ToolExecutionSnapshot } from "./tool-execution.ts";
 
-const EXPLORATION_TOOL_NAMES = new Set(["read", "grep", "find", "ls"]);
+export const explorationRenderers = { read: readRenderers, grep: grepRenderers, find: findRenderers, ls: lsRenderers };
 
 type ObjectArgs = Record<string, unknown>;
 
-export function isExplorationToolName(toolName: string): boolean {
-	return EXPLORATION_TOOL_NAMES.has(toolName);
+export function isExplorationToolName(toolName: string): toolName is keyof typeof explorationRenderers {
+	return Object.hasOwn(explorationRenderers, toolName);
 }
 
 export function isExplorationToolSnapshot(snapshot: ToolExecutionSnapshot): boolean {
 	if (isExplorationToolName(snapshot.toolName)) return true;
-	if (snapshot.toolName !== "bash") return false;
-	const outcome = snapshot.result?.structuredContent;
-	// Custom shell outcomes are not necessarily command output.
-	if (outcome !== undefined && (typeof outcome !== "object" || outcome === null || !("exit_code" in outcome)))
-		return false;
+	if (snapshot.toolName !== "bash" || snapshot.result?.isError) return false;
 	if (!snapshot.argsComplete && (!snapshot.result || snapshot.isPartial)) return false;
-	return formatBashToolSummary(snapshot) !== undefined;
+	return parseReadonlyShellExploration(str(objectArgs(snapshot.args)?.command) ?? "") !== undefined;
 }
 
 export function formatExplorationHeader(snapshots: ToolExecutionSnapshot[], width: number): string {
@@ -31,58 +28,97 @@ export function formatExplorationHeader(snapshots: ToolExecutionSnapshot[], widt
 	return truncateToWidth(`${bullet} ${theme.fg("toolTitle", theme.bold(label))}`, width);
 }
 
-export function formatExplorationRows(snapshots: ToolExecutionSnapshot[]): string[] {
-	const rows: string[] = [];
-	let pendingReadLabels: string[] = [];
-
-	const flushReadLabels = () => {
-		if (pendingReadLabels.length === 0) return;
-		rows.push(`${formatAction("Read")} ${dedupe(pendingReadLabels).join(theme.fg("muted", ", "))}`);
-		pendingReadLabels = [];
-	};
-
-	for (const snapshot of snapshots) {
-		if (snapshot.toolName === "read") {
-			pendingReadLabels.push(formatReadLabel(snapshot));
-			continue;
-		}
-
-		flushReadLabels();
-		rows.push(formatNonReadSummary(snapshot));
+/** Add parent directories only while distinct reads would have the same label. */
+function compactReadLabels(paths: (string | null)[]): Map<string, string> {
+	const pending = new Map<string, string[]>();
+	for (const path of paths) {
+		if (path) pending.set(path, path.replace(/\\/g, "/").replace(/\/+$/g, "").split("/"));
 	}
-
-	flushReadLabels();
-	return rows;
+	const labels = new Map<string, string>();
+	for (let depth = 1; pending.size; depth++) {
+		const groups = Map.groupBy(pending, ([, parts]) => parts.slice(-depth).join("/"));
+		for (const [suffix, matches] of groups) {
+			for (const [path, parts] of matches) {
+				if (matches.length > 1 && depth < parts.length) continue;
+				labels.set(path, matches.length > 1 || !suffix ? path : suffix);
+				pending.delete(path);
+			}
+		}
+	}
+	return labels;
 }
 
-function formatNonReadSummary(snapshot: ToolExecutionSnapshot): string {
+export function formatExplorationRows(snapshots: ToolExecutionSnapshot[], expanded = false): string[] {
+	const shells = snapshots.map((snapshot) =>
+		snapshot.toolName === "bash" && !expanded ? formatBashToolSummary(snapshot) : undefined,
+	);
+	const paths = snapshots.map((snapshot, i) => {
+		if (snapshot.toolName !== "read") return shells[i]?.readPath ?? null;
+		const args = objectArgs(snapshot.args);
+		return str(args?.file_path ?? args?.path);
+	});
+	const labels = expanded ? undefined : compactReadLabels(paths);
+	return snapshots.map((snapshot, i) => {
+		const path = paths[i];
+		let row: string;
+		if (snapshot.toolName === "read" || (path && !expanded)) {
+			row = formatReadLabel(snapshot, path && (labels?.get(path) ?? path));
+			if (snapshot.toolName === "bash") row = `${formatAction("Read")} ${row}`;
+		} else row = shells[i]?.row ?? formatNonReadSummary(snapshot, expanded);
+		const info = details(snapshot);
+		if (expanded && snapshot.toolName !== "read") {
+			const args = objectArgs(snapshot.args);
+			const options = ["ignoreCase", "literal", "context", "limit", "timeout"].flatMap((key) => {
+				const value = args?.[key];
+				return value === true ? [key] : typeof value === "number" ? [`${key}=${value}`] : [];
+			});
+			if (options.length) row += theme.fg("muted", ` · ${options.join(" ")}`);
+		}
+		if (objectArgs(info?.truncation)?.truncated || info?.linesTruncated) row += theme.fg("warning", " · truncated");
+		if (info?.fullOutputError) row += theme.fg("warning", " · full output unavailable");
+		if (expanded && typeof info?.fullOutputPath === "string")
+			row += theme.fg("muted", ` · ${safeTerminalLabel(info.fullOutputPath)}`);
+		if (info?.imageUnsupportedByModel) row += theme.fg("warning", " · unsupported image");
+		if (snapshot.result?.isError) {
+			const diagnostic = textOutput(snapshot).trim().split("\n", 1)[0];
+			if (diagnostic) row += theme.fg("error", ` · ${truncateToWidth(safeTerminalLabel(diagnostic), 120)}`);
+		}
+		return row;
+	});
+}
+
+function formatNonReadSummary(snapshot: ToolExecutionSnapshot, expanded: boolean): string {
 	switch (snapshot.toolName) {
 		case "grep":
-			return formatGrepSummary(snapshot);
+			return formatGrepSummary(snapshot, expanded);
 		case "find":
-			return formatFindSummary(snapshot);
+			return formatFindSummary(snapshot, expanded);
 		case "ls":
-			return formatLsSummary(snapshot);
+			return formatLsSummary(snapshot, expanded);
 		case "bash":
-			return formatBashToolSummary(snapshot) ?? `${formatAction(snapshot.toolName)}${formatStatusSuffix(snapshot)}`;
+			return (
+				formatAction("$") +
+				" " +
+				safeTerminalLabel(argString(objectArgs(snapshot.args), "command") ?? "") +
+				formatStatusSuffix(snapshot)
+			);
 		default:
 			return `${formatAction(snapshot.toolName)}${formatStatusSuffix(snapshot)}`;
 	}
 }
 
-function formatBashToolSummary(snapshot: ToolExecutionSnapshot): string | undefined {
+function formatBashToolSummary(snapshot: ToolExecutionSnapshot) {
 	const args = objectArgs(snapshot.args);
 	const command = argString(args, "command");
 	if (!command) return undefined;
-	const summary = formatBashExplorationSummary({
+	return formatBashExplorationSummary({
 		command,
 		output: textOutput(snapshot),
 		status: snapshot.result ? (snapshot.result.isError ? "error" : "complete") : "running",
 	});
-	return summary?.row;
 }
 
-function formatGrepSummary(snapshot: ToolExecutionSnapshot): string {
+function formatGrepSummary(snapshot: ToolExecutionSnapshot, expanded: boolean): string {
 	const args = objectArgs(snapshot.args);
 	const pattern = argString(args, "pattern");
 	const path = argString(args, "path");
@@ -90,7 +126,7 @@ function formatGrepSummary(snapshot: ToolExecutionSnapshot): string {
 	let text =
 		`${formatAction("Search")} ` +
 		(pattern === null ? invalidArgText(theme) : theme.fg("accent", safeTerminalLabel(`/${pattern || ""}/`))) +
-		theme.fg("toolOutput", ` in ${formatPath(path, ".")}`);
+		theme.fg("toolOutput", ` in ${formatPath(path, ".", expanded)}`);
 	if (glob) {
 		text += theme.fg("toolOutput", ` (${safeTerminalLabel(glob)})`);
 	}
@@ -105,14 +141,14 @@ function formatGrepSummary(snapshot: ToolExecutionSnapshot): string {
 	return text + formatStatusSuffix(snapshot);
 }
 
-function formatFindSummary(snapshot: ToolExecutionSnapshot): string {
+function formatFindSummary(snapshot: ToolExecutionSnapshot, expanded: boolean): string {
 	const args = objectArgs(snapshot.args);
 	const pattern = argString(args, "pattern");
 	const path = argString(args, "path");
 	let text =
 		`${formatAction("Find")} ` +
 		(pattern === null ? invalidArgText(theme) : theme.fg("accent", safeTerminalLabel(pattern || ""))) +
-		theme.fg("toolOutput", ` in ${formatPath(path, ".")}`);
+		theme.fg("toolOutput", ` in ${formatPath(path, ".", expanded)}`);
 
 	const resultLimit = numberDetail(snapshot, "resultLimitReached");
 	if (resultLimit !== undefined) {
@@ -124,10 +160,10 @@ function formatFindSummary(snapshot: ToolExecutionSnapshot): string {
 	return text + formatStatusSuffix(snapshot);
 }
 
-function formatLsSummary(snapshot: ToolExecutionSnapshot): string {
+function formatLsSummary(snapshot: ToolExecutionSnapshot, expanded: boolean): string {
 	const args = objectArgs(snapshot.args);
 	const path = argString(args, "path");
-	let text = `${formatAction("List")} ${formatPath(path, ".")}`;
+	let text = `${formatAction("List")} ${formatPath(path, ".", expanded)}`;
 
 	const entryLimit = numberDetail(snapshot, "entryLimitReached");
 	if (entryLimit !== undefined) {
@@ -139,19 +175,12 @@ function formatLsSummary(snapshot: ToolExecutionSnapshot): string {
 	return text + formatStatusSuffix(snapshot);
 }
 
-function formatReadLabel(snapshot: ToolExecutionSnapshot): string {
+function formatReadLabel(snapshot: ToolExecutionSnapshot, path: string | null): string {
 	const args = objectArgs(snapshot.args);
-	const rawPath = str(args?.file_path ?? args?.path);
-	let label =
-		rawPath === null ? invalidArgText(theme) : theme.fg("accent", formatDisplayPath(rawPath || "...", "..."));
+	let label = path === null ? invalidArgText(theme) : theme.fg("accent", safeTerminalLabel(path || "..."));
 
-	const offset = numberArg(args, "offset");
-	const limit = numberArg(args, "limit");
-	if (offset !== undefined || limit !== undefined) {
-		const startLine = offset ?? 1;
-		const endLine = limit !== undefined ? startLine + limit - 1 : undefined;
-		label += theme.fg("warning", `:${startLine}${endLine !== undefined ? `-${endLine}` : ""}`);
-	}
+	const range = formatReadLineRange(args?.offset, args?.limit);
+	if (range) label += theme.fg("warning", range);
 
 	return label + formatStatusSuffix(snapshot);
 }
@@ -167,13 +196,13 @@ function formatAction(action: string): string {
 	return theme.fg("toolTitle", theme.bold(action));
 }
 
-function formatPath(value: string | null, fallback: string): string {
+function formatPath(value: string | null, fallback: string, expanded: boolean): string {
 	if (value === null) return invalidArgText(theme);
-	return theme.fg("accent", formatDisplayPath(value || fallback, fallback));
+	return theme.fg("accent", formatDisplayPath(value || fallback, fallback, expanded));
 }
 
-function formatDisplayPath(value: string | undefined, fallback: string): string {
-	return basename(value && value.length > 0 ? value : fallback);
+function formatDisplayPath(value: string | undefined, fallback: string, expanded: boolean): string {
+	return safeTerminalLabel(expanded ? value || fallback : basename(value || fallback));
 }
 
 function basename(value: string): string {
@@ -190,11 +219,6 @@ function objectArgs(args: unknown): ObjectArgs | undefined {
 
 function argString(args: ObjectArgs | undefined, key: string): string | null {
 	return str(args?.[key]);
-}
-
-function numberArg(args: ObjectArgs | undefined, key: string): number | undefined {
-	const value = args?.[key];
-	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 function details(snapshot: ToolExecutionSnapshot): ObjectArgs | undefined {
@@ -214,15 +238,4 @@ function textOutput(snapshot: ToolExecutionSnapshot): string {
 		.filter((content) => content.type === "text")
 		.map((content) => content.text ?? "")
 		.join("\n");
-}
-
-function dedupe(values: string[]): string[] {
-	const seen = new Set<string>();
-	const result: string[] = [];
-	for (const value of values) {
-		if (seen.has(value)) continue;
-		seen.add(value);
-		result.push(value);
-	}
-	return result;
 }

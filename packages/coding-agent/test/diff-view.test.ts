@@ -12,6 +12,41 @@ describe("DiffView", () => {
 		initTheme("dark");
 	});
 
+	it("keeps one context line in previews and restores the full diff on expansion", () => {
+		const diff = [" 1 above", " 2 before", "-3 old", "+3 new", " 4 after", " 5 below"].join("\n");
+		const view = new DiffView(diff, { compact: true });
+		const preview = renderPlain(view, 40).map((line) => line.trim());
+		expect(preview).toEqual(["2  before", "3 -old", "3 +new", "4  after"]);
+		view.setDiff(diff, { compact: false });
+		expect(renderPlain(view, 40)).toHaveLength(6);
+	});
+
+	it("bounds both logical lines and wrapped rows in a preview", () => {
+		const diff = Array.from({ length: 60 }, (_, i) => `+${i + 1} ${"word ".repeat(18)}`).join("\n");
+		const view = new DiffView(diff, { compact: true });
+		for (const width of [26, 80, 140]) {
+			const preview = renderPlain(view, width);
+			expect(preview).toHaveLength(13);
+			expect(preview[6]).toContain("more rows");
+			expect(preview.every((line) => visibleWidth(line) <= width)).toBe(true);
+		}
+	});
+
+	it("keeps replacements together at a preview fold and never replaces one row with a hint", () => {
+		const diff = [
+			...Array.from({ length: 5 }, (_, i) => `+${i + 1} intro`),
+			...Array.from({ length: 6 }, (_, i) => `-${i + 6} before\n+${i + 6} after`),
+			"+12 outro",
+		];
+		const preview = renderPlain(new DiffView(diff.join("\n"), { compact: true }), 60).join("\n");
+		expect(preview).toContain("more rows");
+		for (let i = 6; i < 12; i++) {
+			expect(preview.includes(`${i} -before`)).toBe(preview.includes(`${i} +after`));
+		}
+		const short = Array.from({ length: 13 }, (_, i) => `+${i + 1} line`).join("\n");
+		expect(renderPlain(new DiffView(short, { compact: true }), 60)[6]).toContain("7 +line");
+	});
+
 	it("renders aligned Codex-style gutters and hunk separators", () => {
 		const diff = ["  9 before", "-10 const value = before;", "+10 const value = after;", "    ...", " 12 after"].join(
 			"\n",

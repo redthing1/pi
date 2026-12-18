@@ -102,6 +102,16 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 		}
 	});
 
+	it("never treats a shell read's file contents as a list of matching paths", () => {
+		const { stub } = createTuiStub(80);
+		const component = new BashExecutionComponent("cat body.ts", stub, false, { compactExploration: true });
+		component.appendOutput('// body text\nimport "./module";\n');
+		component.setComplete(0, false);
+		expect(stripAnsi(component.render(80).join("\n"))).not.toMatch(/body text|module/);
+		component.setExpanded(true);
+		expect(stripAnsi(component.render(80).join("\n"))).toContain("body text");
+	});
+
 	it("compacts read-only rg exploration output when enabled", () => {
 		const { stub } = createTuiStub(120);
 		const component = new BashExecutionComponent(
