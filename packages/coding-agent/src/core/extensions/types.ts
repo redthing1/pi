@@ -1207,6 +1207,8 @@ export interface TurnEndEvent extends BoundaryState {
 export interface MessageStartEvent {
 	type: "message_start";
 	message: AgentMessage;
+	/** Origin of a delivered user prompt, including steering and follow-ups. */
+	source?: InputSource;
 }
 
 /** Fired during assistant message streaming with token-by-token updates */

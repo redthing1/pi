@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added `message_start.source` for extensions to identify the origin of delivered user prompts.
+
 - Added Alt+O to inspect a retained tool result. Ctrl+O expands command output and exploration paths without printing every file.
 
 - Added `ctx.foreground` for bounded, releasable waits and callbacks to acknowledge delivered results.

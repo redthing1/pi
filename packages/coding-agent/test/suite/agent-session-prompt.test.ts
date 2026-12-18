@@ -60,6 +60,34 @@ describe("AgentSession prompt characterization", () => {
 		expect(harness.getPendingResponseCount()).toBe(0);
 	});
 
+	it("attributes prompts, steering and follow-ups at delivery without changing message contents", async () => {
+		const sources: (string | undefined)[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("message_start", (event) => {
+						if (event.message.role === "user") sources.push(event.source);
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			async () => {
+				await harness.session.followUp("same", undefined, { source: "extension" });
+				await harness.session.prompt("same", { streamingBehavior: "steer", source: "rpc" });
+				return fauxAssistantMessage("first");
+			},
+			fauxAssistantMessage("second"),
+			fauxAssistantMessage("third"),
+			fauxAssistantMessage("fourth"),
+		]);
+		await harness.session.prompt("same");
+		await harness.session.prompt("same", { source: "extension" });
+		expect(sources).toEqual(["interactive", "rpc", "extension", "extension"]);
+		for (const message of harness.session.messages) expect(message).not.toHaveProperty("source");
+	});
+
 	it("handles a tool call turn and waits for the follow-up LLM response", async () => {
 		const toolRuns: string[] = [];
 		const echoTool: AgentTool = {

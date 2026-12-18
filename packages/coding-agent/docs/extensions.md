@@ -769,6 +769,7 @@ Host integrations that construct `TurnEndEvent` values must provide `messageEntr
 
 Fired for message lifecycle updates.
 
+- For user prompts, `message_start.source` identifies `interactive`, `rpc`, or `extension` input at delivery, including steering and follow-ups.
 - `message_start` and `message_end` fire for every message, including user, assistant, tool-result, and custom messages.
 - `message_update` fires for assistant streaming updates.
 - `message_end` handlers can return `{ message }` to replace the finalized message. The replacement must keep the same `role`.

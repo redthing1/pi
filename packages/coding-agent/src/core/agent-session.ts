@@ -515,6 +515,7 @@ export class AgentSession {
 	readonly settingsManager: SettingsManager;
 	private readonly _foreground = new ForegroundController();
 	private readonly _toolResultReceipts = new Map<string, Array<() => void>>();
+	private readonly _inputSources = new WeakMap<AgentMessage, InputSource>();
 	private readonly _messageReceipts = new WeakMap<object, () => void>();
 
 	private _scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
@@ -1900,6 +1901,7 @@ export class AgentSession {
 			const extensionEvent: MessageStartEvent = {
 				type: "message_start",
 				message: event.message,
+				source: this._inputSources.get(event.message),
 			};
 			await this._extensionRunner.emit(extensionEvent);
 		} else if (event.type === "message_update") {
@@ -2533,6 +2535,7 @@ export class AgentSession {
 		trigger: BeforeAgentStartTrigger,
 		onStarted?: () => void,
 		skillInvocations: SkillInvocation[] = [],
+		source?: InputSource,
 	): Promise<void> {
 		this._isAgentRunActive = true;
 		this._foreground.begin();
@@ -2541,6 +2544,8 @@ export class AgentSession {
 		let messages: AgentMessage[];
 		try {
 			messages = await this._prepareRun(trigger, skillInvocations);
+			const userMessage = messages.find((message) => message.role === "user");
+			if (source && userMessage) this._inputSources.set(userMessage, source);
 		} catch (error) {
 			this._isAgentRunActive = false;
 			this._flushPendingBashMessages();
@@ -2824,6 +2829,7 @@ export class AgentSession {
 			{ messageType: "user", prompt: prepared.text, images: prepared.images },
 			() => preflightResult?.("started"),
 			prepared.skillInvocations,
+			options?.source ?? "interactive",
 		);
 	}
 
@@ -2918,9 +2924,9 @@ export class AgentSession {
 			);
 		}
 		if (options.streamingBehavior === "followUp") {
-			await this._queueFollowUp(text, images, skillInvocations);
+			await this._queueFollowUp(text, images, skillInvocations, options.source);
 		} else {
-			await this._queueSteer(text, images, skillInvocations);
+			await this._queueSteer(text, images, skillInvocations, options.source);
 		}
 		options.preflightResult?.("queued");
 	}
@@ -3050,9 +3056,9 @@ export class AgentSession {
 		const expandedText = expandPromptTemplate(expanded.text, [...this.promptTemplates]);
 
 		if (behavior === "steer") {
-			await this._queueSteer(expandedText, processedInput.images, expanded.skillInvocations);
+			await this._queueSteer(expandedText, processedInput.images, expanded.skillInvocations, source);
 		} else {
-			await this._queueFollowUp(expandedText, processedInput.images, expanded.skillInvocations);
+			await this._queueFollowUp(expandedText, processedInput.images, expanded.skillInvocations, source);
 		}
 		return "queued";
 	}
@@ -3097,6 +3103,7 @@ export class AgentSession {
 		text: string,
 		images?: ImageContent[],
 		skillInvocations: SkillInvocation[] = [],
+		source: InputSource = "interactive",
 	): Promise<void> {
 		this._steeringMessages.push(text);
 		this._foreground.steer();
@@ -3111,6 +3118,7 @@ export class AgentSession {
 			timestamp: Date.now(),
 			...(skillInvocations.length > 0 && { skillInvocations }),
 		};
+		this._inputSources.set(message, source);
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this.agent.steer(message);
 	}
@@ -3122,6 +3130,7 @@ export class AgentSession {
 		text: string,
 		images?: ImageContent[],
 		skillInvocations: SkillInvocation[] = [],
+		source: InputSource = "interactive",
 	): Promise<void> {
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
@@ -3133,6 +3142,7 @@ export class AgentSession {
 			timestamp: Date.now(),
 			...(skillInvocations.length > 0 && { skillInvocations }),
 		} satisfies QueuedUserMessage;
+		this._inputSources.set(message, source);
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this._followUpMessages.push(message);
 		this.agent.followUp(message);
