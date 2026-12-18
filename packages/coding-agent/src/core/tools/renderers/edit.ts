@@ -40,7 +40,7 @@ function createEditCallRenderComponent(): EditCallRenderComponent {
 		preview: undefined as EditPreview | undefined,
 		previewArgsKey: undefined as string | undefined,
 		previewPending: false,
-		settledError: false,
+		settledError: undefined as boolean | undefined,
 	});
 }
 function getEditCallRenderComponent(state: EditRenderState, lastComponent: unknown): EditCallRenderComponent {
@@ -80,9 +80,15 @@ function getRenderablePreviewInput(args: RenderableEditArgs | undefined): { path
 
 	return null;
 }
-function formatEditCall(args: RenderableEditArgs | undefined, theme: Theme, cwd: string): string {
+function formatEditCall(
+	settledError: boolean | undefined,
+	args: RenderableEditArgs | undefined,
+	theme: Theme,
+	cwd: string,
+): string {
 	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
-	return `${theme.fg("toolTitle", theme.bold("edit"))} ${pathDisplay}`;
+	const title = settledError === undefined ? "Editing" : settledError ? "Failed to edit" : "Edited";
+	return `${theme.fg("toolTitle", theme.bold(title))} ${pathDisplay}`;
 }
 function formatEditResult(
 	args: RenderableEditArgs | undefined,
@@ -138,7 +144,7 @@ function buildEditCallComponent(
 	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
 	component.setPaddingX(outputPad);
 	component.clear();
-	component.addChild(new Text(formatEditCall(args, theme, cwd), 0, 0));
+	component.addChild(new Text(formatEditCall(component.settledError, args, theme, cwd), 0, 0));
 
 	if (!component.preview) {
 		return component;
@@ -178,11 +184,11 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 		const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
 		const argsKey = previewInput ? JSON.stringify({ path: previewInput.path, edits: previewInput.edits }) : undefined;
 
-		if (component.previewArgsKey !== argsKey) {
+		if (context.argsComplete && component.previewArgsKey !== argsKey) {
 			component.preview = undefined;
 			component.previewArgsKey = argsKey;
 			component.previewPending = false;
-			component.settledError = false;
+			component.settledError = undefined;
 		}
 
 		if (context.argsComplete && previewInput && !component.preview && !component.previewPending) {

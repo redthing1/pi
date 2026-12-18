@@ -66,8 +66,6 @@ Options for add:
                           Fixed OAuth callback port
   --oauth-client-name <name>
                           Client name sent when registering with the OAuth server
-  --oauth-client-registration <mode>
-                          auto (default), cimd, or dcr
   --exposure <mode>       codemode (default), deferred, direct, or hidden
   --description <text>    What the server offers, shown in the system prompt
 
@@ -366,7 +364,6 @@ function add(
 			"oauth-client-secret": "value",
 			"oauth-callback-port": "value",
 			"oauth-client-name": "value",
-			"oauth-client-registration": "value",
 			exposure: "value",
 			description: "value",
 		},
@@ -393,7 +390,6 @@ function add(
 		"oauth-client-secret",
 		"oauth-callback-port",
 		"oauth-client-name",
-		"oauth-client-registration",
 	];
 	const stdioOnly = ["env", "cwd"];
 	const misplaced = (url === undefined ? httpOnly : stdioOnly).find(
@@ -416,9 +412,6 @@ function add(
 			...(value("oauth-client-secret") === undefined ? {} : { clientSecret: value("oauth-client-secret") }),
 			...(port === undefined ? {} : { callbackPort: Number(port) }),
 			...(value("oauth-client-name") === undefined ? {} : { clientName: value("oauth-client-name") }),
-			...(value("oauth-client-registration") === undefined
-				? {}
-				: { clientRegistration: value("oauth-client-registration") }),
 		};
 		config = {
 			url,

@@ -2,7 +2,8 @@
  * Component for displaying bash command execution with streaming output.
  */
 
-import { Container, Loader, Spacer, safeTerminalLabel, safeTerminalText, Text, type TUI } from "@earendil-works/pi-tui";
+import { Container, Loader, Spacer, safeTerminalText, Text, type TUI } from "@earendil-works/pi-tui";
+import { bashTruncationNote } from "../../../core/messages.ts";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
@@ -33,6 +34,7 @@ export class BashExecutionComponent extends Container {
 	private loader: Loader;
 	private truncationResult?: TruncationResult;
 	private fullOutputPath?: string;
+	private fullOutputError?: string;
 	private expanded = false;
 	private contentContainer: Container;
 	private compactExploration: boolean;
@@ -62,7 +64,7 @@ export class BashExecutionComponent extends Container {
 			ui,
 			(spinner) => theme.fg(this.colorKey, spinner),
 			(text) => theme.fg("muted", text),
-			`Running... (${keyText("tui.select.cancel")} to cancel)`, // Plain text for loader
+			`Running... (${keyText("app.interrupt")} to cancel)`, // Plain text for loader
 		);
 
 		// Bottom border
@@ -94,7 +96,7 @@ export class BashExecutionComponent extends Container {
 		this.updateDisplay();
 	}
 
-	override render(width: number): string[] {
+	override render(width: number): readonly string[] {
 		if (this.compactExploration && !this.expanded) {
 			const summary = formatBashExplorationSummary({
 				command: this.command,
@@ -131,6 +133,7 @@ export class BashExecutionComponent extends Container {
 		cancelled: boolean,
 		truncationResult?: TruncationResult,
 		fullOutputPath?: string,
+		fullOutputError?: string,
 	): void {
 		this.exitCode = exitCode;
 		this.status = cancelled
@@ -140,6 +143,7 @@ export class BashExecutionComponent extends Container {
 				: "complete";
 		this.truncationResult = truncationResult;
 		this.fullOutputPath = fullOutputPath;
+		this.fullOutputError = fullOutputError;
 
 		// Stop loader
 		this.loader.stop();
@@ -186,7 +190,7 @@ export class BashExecutionComponent extends Container {
 					.join("\n");
 				const styledInput = `\n${styledOutput}`;
 				let cachedWidth: number | undefined;
-				let cachedLines: string[] | undefined;
+				let cachedLines: readonly string[] | undefined;
 				this.contentContainer.addChild({
 					render: (width: number) => {
 						if (cachedLines === undefined || cachedWidth !== width) {
@@ -231,9 +235,14 @@ export class BashExecutionComponent extends Container {
 
 			// Add truncation warning (context truncation, not preview truncation)
 			const wasTruncated = this.truncationResult?.truncated || contextTruncation.truncated;
-			if (wasTruncated && this.fullOutputPath) {
+			if (wasTruncated) {
 				statusParts.push(
-					theme.fg("warning", `Output truncated. Full output: ${safeTerminalLabel(this.fullOutputPath)}`),
+					theme.fg(
+						"warning",
+						safeTerminalText(
+							bashTruncationNote({ fullOutputPath: this.fullOutputPath, fullOutputError: this.fullOutputError }),
+						),
+					),
 				);
 			}
 

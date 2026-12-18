@@ -1,4 +1,5 @@
 import {
+	type Component,
 	ProcessTerminal,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -17,6 +18,7 @@ import {
 	FirstTimeSetupComponent,
 	type FirstTimeSetupResult,
 } from "../modes/interactive/components/first-time-setup.ts";
+import { type BlockedStatus, dialogBlockedStatus } from "../modes/interactive/program-status-reporter.ts";
 import { SYSTEM_THEME_NAME } from "../modes/interactive/theme/system-theme.ts";
 import {
 	getTerminalTheme,
@@ -30,6 +32,7 @@ import {
 	type Theme,
 } from "../modes/interactive/theme/theme.ts";
 import { requestTerminalColors } from "../modes/interactive/theme/theme-controller.ts";
+import { flushStdout } from "../utils/flush-stdout.ts";
 
 const OFFICIAL_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
 const OFFICIAL_APP_NAME = "pi";
@@ -115,6 +118,16 @@ function queryStartupTerminalColors(ui: TUI, onColors: () => void): void {
 	});
 }
 
+/**
+ * Show a startup dialog and report pi as blocked on it (OSC 7501). Interactive mode is not running yet, so its
+ * status reporter cannot do this; stopping the startup TUI clears the report.
+ */
+function prepareStartupDialog(ui: TUI, component: Component, blocked: BlockedStatus): void {
+	ui.addChild(component);
+	ui.setFocus(component);
+	ui.terminal.setProgramStatus({ state: "blocked", app: APP_NAME, ...blocked });
+}
+
 async function clearStartupTui(ui: TUI): Promise<void> {
 	ui.clear();
 	ui.requestRender();
@@ -151,6 +164,7 @@ export async function showStartupSelector<T>(
 	settingsManager: SettingsManager,
 	title: string,
 	options: Array<{ label: string; value: T }>,
+	blockedKind: BlockedStatus["kind"] = "question",
 ): Promise<T | undefined> {
 	const ui = await createStartupTui(settingsManager);
 	return new Promise((resolve) => {
@@ -162,6 +176,7 @@ export async function showStartupSelector<T>(
 			settled = true;
 			await clearStartupTui(ui);
 			ui.stop();
+			await flushStdout();
 			resolve(result);
 		};
 
@@ -172,8 +187,7 @@ export async function showStartupSelector<T>(
 			() => void finish(undefined),
 			{ tui: ui },
 		);
-		ui.addChild(selector);
-		ui.setFocus(selector);
+		prepareStartupDialog(ui, selector, dialogBlockedStatus(blockedKind, title));
 		startStartupTui(ui, settingsManager);
 	});
 }
@@ -194,10 +208,10 @@ export async function showFirstTimeSetup(settingsManager: SettingsManager): Prom
 			}
 			await clearStartupTui(ui);
 			ui.stop();
+			await flushStdout();
 			resolve();
 		};
 
-		ui.start();
 		let previewTheme = SYSTEM_THEME_NAME;
 		setTheme(previewTheme);
 		const component = new FirstTimeSetupComponent({
@@ -209,10 +223,8 @@ export async function showFirstTimeSetup(settingsManager: SettingsManager): Prom
 			onSubmit: (result) => void finish(result),
 			onCancel: () => void finish(undefined),
 		});
-		ui.addChild(component);
-		ui.setFocus(component);
-		ui.requestRender();
-		// The terminal's colors regenerate the system theme; re-rendering rebuilds the dialog with it.
+		prepareStartupDialog(ui, component, dialogBlockedStatus("question", "Pick a theme."));
+		ui.start();
 		queryStartupTerminalColors(ui, () => setTheme(previewTheme));
 	});
 }
@@ -221,6 +233,7 @@ export async function showStartupInput(
 	settingsManager: SettingsManager,
 	title: string,
 	placeholder?: string,
+	blockedKind: BlockedStatus["kind"] = "question",
 ): Promise<string | undefined> {
 	const ui = await createStartupTui(settingsManager);
 	return new Promise((resolve) => {
@@ -233,6 +246,7 @@ export async function showStartupInput(
 			input.dispose();
 			await clearStartupTui(ui);
 			ui.stop();
+			await flushStdout();
 			resolve(result);
 		};
 
@@ -245,8 +259,7 @@ export async function showStartupInput(
 				tui: ui,
 			},
 		);
-		ui.addChild(input);
-		ui.setFocus(input);
+		prepareStartupDialog(ui, input, dialogBlockedStatus(blockedKind, title));
 		startStartupTui(ui, settingsManager);
 	});
 }

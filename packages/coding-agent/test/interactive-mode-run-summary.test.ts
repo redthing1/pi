@@ -32,6 +32,7 @@ function observe(h: Harness) {
 		isInitialized: true,
 		chatContainer,
 		outputPad: 1,
+		pendingBashComponents: [],
 		runSummaries: new WeakMap<AgentMessage, string>(),
 		ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
 		footer: { invalidate: vi.fn() },

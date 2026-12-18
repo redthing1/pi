@@ -33,7 +33,7 @@ const oauthCredential = {
 describe("pi auth logout", () => {
 	test("requires exactly one provider", async () => {
 		const { errors, run } = await setup({});
-		for (const args of [[], ["--api-key"], ["radius", "extra"]]) {
+		for (const args of [[], ["--api-key"], ["github-copilot", "extra"]]) {
 			errors.length = 0;
 			expect(await run(args)).toBe(1);
 			expect(errors).toEqual(["Usage: pi auth logout <provider>"]);
@@ -41,30 +41,30 @@ describe("pi auth logout", () => {
 	});
 
 	test("removes a stored account login", async () => {
-		const { credentials, lines, run } = await setup({ radius: oauthCredential });
-		expect(await run(["radius"])).toBe(0);
-		expect(lines).toEqual(["Logged out of Radius."]);
-		expect(await credentials.read("radius")).toBeUndefined();
+		const { credentials, lines, run } = await setup({ "github-copilot": oauthCredential });
+		expect(await run(["github-copilot"])).toBe(0);
+		expect(lines).toEqual(["Logged out of GitHub Copilot."]);
+		expect(await credentials.read("github-copilot")).toBeUndefined();
 	});
 
 	test("removes a stored API key by provider name and keeps other credentials", async () => {
 		const { credentials, lines, run } = await setup({
 			openai: { type: "api_key", key: "sk-test" },
-			radius: oauthCredential,
+			"github-copilot": oauthCredential,
 		});
 		expect(await run(["OpenAI"])).toBe(0);
 		expect(lines).toEqual([
 			"Removed stored API key for OpenAI. Environment variables and models.json config are unchanged.",
 		]);
 		expect(await credentials.read("openai")).toBeUndefined();
-		expect(await credentials.read("radius")).toMatchObject({ type: "oauth" });
+		expect(await credentials.read("github-copilot")).toMatchObject({ type: "oauth" });
 	});
 
 	test("succeeds when nothing is stored, so it can be repeated", async () => {
 		const { lines, run } = await setup({});
-		expect(await run(["radius"])).toBe(0);
+		expect(await run(["github-copilot"])).toBe(0);
 		expect(lines).toEqual([
-			"No stored credentials for Radius. Environment variables and models.json config are unchanged.",
+			"No stored credentials for GitHub Copilot. Environment variables and models.json config are unchanged.",
 		]);
 	});
 
@@ -76,24 +76,28 @@ describe("pi auth logout", () => {
 	});
 
 	test("reports credential removal failures", async () => {
-		const { modelRuntime, errors, run } = await setup({ radius: oauthCredential });
+		const { modelRuntime, errors, run } = await setup({ "github-copilot": oauthCredential });
 		vi.spyOn(modelRuntime, "logout").mockRejectedValue(new Error("storage failed"));
-		expect(await run(["radius"])).toBe(1);
+		expect(await run(["github-copilot"])).toBe(1);
 		expect(errors).toEqual(["Logout failed: storage failed"]);
 	});
 
 	test("reports committed credential removal separately from a failed logout", async () => {
-		const { modelRuntime, errors, run } = await setup({ radius: oauthCredential });
+		const { modelRuntime, errors, run } = await setup({ "github-copilot": oauthCredential });
 		vi.spyOn(modelRuntime, "logout").mockRejectedValue(
-			new CredentialSynchronizationError("radius", "logout", undefined, { cause: new Error("snapshot failed") }),
+			new CredentialSynchronizationError("github-copilot", "logout", undefined, {
+				cause: new Error("snapshot failed"),
+			}),
 		);
-		expect(await run(["radius"])).toBe(1);
-		expect(errors[0]).toContain("Credentials removed for Radius, but local model state could not be synchronized:");
+		expect(await run(["github-copilot"])).toBe(1);
+		expect(errors[0]).toContain(
+			"Credentials removed for GitHub Copilot, but local model state could not be synchronized:",
+		);
 	});
 
 	test("rejects an unknown provider and lists the stored credentials", async () => {
-		const { errors, run } = await setup({ radius: oauthCredential });
+		const { errors, run } = await setup({ "github-copilot": oauthCredential });
 		expect(await run(["nope"])).toBe(1);
-		expect(errors).toEqual(['Unknown provider "nope".', "Stored credentials: radius"]);
+		expect(errors).toEqual(['Unknown provider "nope".', "Stored credentials: github-copilot"]);
 	});
 });

@@ -4,14 +4,15 @@ import { type Static, Type } from "typebox";
 import { splitBom } from "../../utils/text.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import {
+	accessErrorText,
 	applyEditsToNormalizedContent,
 	applyReplacementsToOriginal,
 	type Edit,
 	generateEditDiff,
 	normalizeToLF,
 } from "./edit-diff.ts";
-import { withFileMutationQueue } from "./file-mutation-queue.ts";
-import { resolveToolPath, type ToolPathOperations } from "./path-utils.ts";
+import { type withFileMutationQueue, withFileMutationQueues } from "./file-mutation-queue.ts";
+import { findFile, readCandidates, type ToolPathOperations } from "./path-utils.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
@@ -80,7 +81,10 @@ export interface EditOperations extends ToolPathOperations {
 	readFile: (absolutePath: string) => Promise<Buffer>;
 	/** Write content to a file */
 	writeFile: (absolutePath: string, content: string) => Promise<void>;
-	/** Check if file is readable and writable (throw if not) */
+	/**
+	 * Check if file is readable and writable (throw if not). Reject with an error whose `code` is `ENOENT` for a path
+	 * that names nothing: only then does the tool try the path's other spellings (Unicode spaces, macOS screenshot names).
+	 */
 	access: (absolutePath: string) => Promise<void>;
 	/** Serialize mutations for this backend. Defaults to the local filesystem queue. */
 	mutationQueue?: typeof withFileMutationQueue;
@@ -142,7 +146,6 @@ export function createEditToolDefinition(
 	options?: EditToolOptions,
 ): ToolDefinition<typeof editSchema, EditToolDetails | undefined, EditRenderState> {
 	const ops = options?.operations ?? defaultEditOperations;
-	const mutationQueue = ops.mutationQueue ?? withFileMutationQueue;
 	return {
 		name: "edit",
 		label: "edit",
@@ -156,9 +159,11 @@ export function createEditToolDefinition(
 		prepareArguments: prepareEditArguments,
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ExtensionContext) {
 			const { path, edits } = validateEditInput(input);
-			const absolutePath = resolveToolPath(path, ctx?.cwd ?? cwd, ops);
+			const candidates = readCandidates(path, ctx?.cwd || cwd, ops);
 
-			return mutationQueue(absolutePath, async () => {
+			// Queued on every place the path may name, in request order: the lookup runs inside, so an edit and a
+			// later write of one file never swap, and other files' mutations don't wait for it.
+			const editFile = async () => {
 				// Do not reject from an abort event listener here: that would release the
 				// mutation queue while an in-flight filesystem operation may still finish.
 				// Checking signal.aborted after each await observes the same aborts while
@@ -169,16 +174,17 @@ export function createEditToolDefinition(
 
 				throwIfAborted();
 
-				// Check if file exists.
-				try {
-					await ops.access(absolutePath);
-				} catch (error: unknown) {
-					throwIfAborted();
-					const errorMessage =
-						error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-					throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
-				}
+				// Find the file and check it exists and is writable. Messages and the patch name the spelling found.
+				const lookup = await findFile(
+					candidates,
+					(candidate) => ops.access(candidate),
+					options?.operations ? "custom" : "local",
+					signal,
+				);
 				throwIfAborted();
+				const { spelling: shown, absolutePath } = lookup.candidate;
+				if (lookup.kind === "failed")
+					throw new Error(`Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.`);
 
 				// Read the file.
 				const buffer = await ops.readFile(absolutePath);
@@ -191,10 +197,10 @@ export function createEditToolDefinition(
 				const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(
 					normalizedContent,
 					edits,
-					path,
+					shown,
 				);
 				// Diff before writing, so diff computation cannot fail after the write.
-				const editDiff = generateEditDiff(path, baseContent, newContent, replacements);
+				const editDiff = generateEditDiff(shown, baseContent, newContent, replacements);
 				throwIfAborted();
 
 				// Splice into the original text, so untouched lines keep their line endings. Without any CR
@@ -207,13 +213,19 @@ export function createEditToolDefinition(
 				return {
 					content: [
 						{
-							type: "text",
-							text: `Successfully replaced ${edits.length} block(s) in ${path}.`,
+							type: "text" as const,
+							text: `Successfully replaced ${edits.length} block(s) in ${shown}.`,
 						},
 					],
 					details: editDiff,
 				};
-			});
+			};
+			return ops.mutationQueue
+				? ops.mutationQueue(candidates[0].absolutePath, editFile)
+				: withFileMutationQueues(
+						candidates.map((candidate) => candidate.absolutePath),
+						editFile,
+					);
 		},
 		...editRenderers,
 	};

@@ -149,12 +149,14 @@ export class CustomEditor extends Editor {
 			return;
 		}
 
+		// Follow-up submit (Alt+Enter) - apply the selected autocomplete suggestion just like Enter does
 		const followUpHandler = this.actionHandlers.get("app.message.followUp");
 		if (followUpHandler && this.keybindings.matches(data, "app.message.followUp")) {
-			if (!this.isShowingAutocomplete()) {
-				followUpHandler();
+			if (this.confirmAutocomplete() === "applied") {
 				return;
 			}
+			followUpHandler();
+			return;
 		}
 
 		// Check all other app actions

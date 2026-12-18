@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isChordError, localeChoiceFacet, type PluginFacet, webSocketLink } from "@earendil-works/chord";
 import { filesFacet } from "@earendil-works/chord/app/files";
@@ -15,7 +15,16 @@ import { webSurface } from "@earendil-works/chord/surfaces";
 import { telemetryIngestFacet } from "@earendil-works/chord/telemetry-ingest";
 import { WebSocketServer } from "ws";
 import { backupConfigured } from "../runtime/backup.ts";
-import { type Ctx, createHost, type Host, type HostError, hostErrorText, Server, Session } from "../runtime/chord.ts";
+import {
+	type Ctx,
+	createHost,
+	type Host,
+	type HostError,
+	hostErrorCause,
+	hostErrorText,
+	Server,
+	Session,
+} from "../runtime/chord.ts";
 import { envDefaultModel } from "../runtime/default-model.ts";
 import { type DevCommand, type DevResult, parseDevCommand } from "../runtime/dev-protocol.ts";
 import { configureFetch } from "../runtime/fetch.ts";
@@ -48,10 +57,11 @@ import {
 	Upgrades,
 	WorkerInitValues,
 } from "../runtime/server.ts";
+import { readTelemetrySetting } from "../runtime/settings.ts";
 import { isLinkClient, STALE_PAGE_CODE, STALE_PAGE_REASON } from "../runtime/stale-page.ts";
 import { WorkerBoundary, type WorkerInit } from "../runtime/worker.ts";
 import { type BundleInput, buildTuiBundle, type TuiBundle, tuiManifest } from "./bundles.ts";
-import { devControl } from "./dev.ts";
+import { devControl, type TuiInput } from "./dev.ts";
 import { readDevCommand, sendDevCommand, serveDevChannel } from "./dev-channel.ts";
 import { LoadedModules, loadedModuleHashes, loadedPluginFiles } from "./dev-modules.ts";
 import {
@@ -136,6 +146,9 @@ function principalText(principal: P2Principal): string {
 	}
 }
 
+/** The ingest target while telemetry is off: never reached (the ingest facet admits no one then), stores nothing. */
+const NOTHING_STORED = { ingest: () => 0 };
+
 export async function startServer(options: ServerOptions = {}): Promise<P2Server> {
 	// As Pi Mobile: a half-set default model from the environment refuses to start (before taking any lock).
 	envDefaultModel();
@@ -179,14 +192,17 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 	// an outbox while backup is configured (`src/runtime/backup.ts`), which `plugins/backup` uploads.
 	let store: Awaited<ReturnType<typeof openHostStore>>;
 	// The telemetry store (`<data>/telemetry.sqlite`, Chord's §29): the server's host records to it, the ingest facet
-	// below writes what workers and owner pages send. Always on: Chord's cost (§30), no sampling.
-	let telemetry: Awaited<ReturnType<typeof openTelemetry>>;
+	// below writes what workers and owner pages send. Only when settings.json's `telemetry` is true, read once here (a
+	// change needs a restart): off, nothing is opened, the hosts use Chord's NOOP adapter, workers and pages record
+	// nothing (no sampling: Chord offers none, and recording everything cost the phone a third of a core).
+	const telemetryOn = readTelemetrySetting(join(dataDir, "settings.json"));
+	let telemetry: Awaited<ReturnType<typeof openTelemetry>> | undefined;
 	try {
 		assertMigrated(dataDir);
-		telemetry = await openTelemetry(dataDir);
+		telemetry = telemetryOn ? await openTelemetry(dataDir) : undefined;
 		store = await openHostStore(serverDirectory(dataDir), { outbox: backupConfigured() }, BACKGROUND_CONTEXT).catch(
 			async (error: unknown) => {
-				await telemetry.close();
+				await telemetry?.close();
 				throw error;
 			},
 		);
@@ -194,17 +210,24 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 		await unlock();
 		throw error;
 	}
+	const protocolErrors = new ProtocolErrorLog();
 	// The server's own requests act as `SERVER`: a worker tells them from a person's (`WorkerBoundary`).
 	const host = createHost({
 		address: Server(),
 		principal: SERVER,
 		store,
-		telemetry: telemetry.telemetry,
+		...(telemetry === undefined ? {} : { telemetry: telemetry.telemetry }),
 		principalAttributes,
 		// JSON parts above 16 KiB this host originates (snapshots of the catalogs) go deflated: the WebSocket does not
 		// compress, and a tunnel carries them as they are.
 		compression: nodeCompression,
 		onError: (error) => {
+			// A peer's link that broke the protocol (an outdated page's hello, refused) is the peer's problem, and it
+			// retries every few seconds: logged at most once a minute, never an owner notice.
+			if (error.kind === "protocol_error") {
+				protocolErrors.log(error);
+				return;
+			}
 			if (isOwnerNotice(error)) processLogs.notice("server", hostErrorText(error));
 			console.error("p2 server:", error);
 		},
@@ -222,7 +245,10 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 	 * plugins' web facets as scripts that apply in place; served by `web.ts` with p2's own access rules (no routes).
 	 */
 	const surface = serveWeb
-		? webSurface(host, { plugins: chordPlugins, entry: WEB_ENTRY, ...WEB_RESOLUTION, routes: false })
+		? webSurface<P2Principal>(
+				{ plugins: chordPlugins, entry: WEB_ENTRY, ...WEB_RESOLUTION, routes: false },
+				BACKGROUND_CONTEXT,
+			)
 		: undefined;
 	// Listen first so plugins see the actual port, but capture requests/upgrades BEFORE listening.
 	// A reconnect can arrive while plugins load: without an upgrade listener Node treats it as
@@ -276,10 +302,12 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 	const workers = await SessionWorkers.create(
 		{
 			host,
+			store,
 			plugins: chordPlugins,
 			app: APP,
 			dataDir,
 			fake,
+			telemetry: telemetryOn,
 			entry: fileURLToPath(new URL("./worker.ts", import.meta.url)),
 			// A young generation of at most 2 MiB per semi-space (default 16): V8 grows it to 32 MiB committed during bursts
 			// and keeps most of it, about 26 MiB of every worker's private memory; the cap costs a few ms more minor GC
@@ -318,9 +346,24 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 	/** Source files of the last built bundles, by bundle (dev watcher: which plugin saves affect downloaded code). */
 	const bundleInputs = new Map<"tui" | "web", readonly string[]>();
 	/**
-	 * Records a bundle's source files. Plugin files mark their plugin dirty when saved (`loadedFiles` below); in dev mode
-	 * the others (browser and TUI runtime code) are compared by content like the server's own modules, so a save asks
-	 * for a restart, or the next reload, which rebuilds both bundles.
+	 * The plugin files the adopted TUI bundle read, each with its plugin and its bytes' hash (dev mode: an edit makes the
+	 * plugin dirty).
+	 */
+	let tuiPluginInputs: readonly TuiInput[] = [];
+	/** The plugin of the TUI bundle's roots holding `file` (a plugin is a folder `<root>/<name>/`), if any. */
+	const tuiPluginOf = (file: string): string | undefined => {
+		for (const root of options.tuiDirectory === undefined ? roots : [options.tuiDirectory]) {
+			const path = relative(root, file);
+			if (path.startsWith("..") || isAbsolute(path) || !path.includes(sep)) continue;
+			return path.split(sep)[0];
+		}
+		return undefined;
+	};
+	/**
+	 * Records a bundle's source files. In dev mode a plugin file of the TUI bundle is compared by content (`devControl`'s
+	 * `tuiInputs`: an edit makes its plugin dirty; Chord's marks cover the other facets), and the other files (browser
+	 * and TUI runtime code) like the server's own modules, so a save asks for a restart, or the next reload, which
+	 * rebuilds both bundles.
 	 */
 	const recordInputs = (bundle: "tui" | "web", inputs: readonly BundleInput[]): void => {
 		bundleInputs.set(
@@ -332,6 +375,11 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 			file.startsWith(PLUGINS_DIRECTORY) ||
 			file.startsWith(userRoot) ||
 			(options.tuiDirectory !== undefined && file.startsWith(options.tuiDirectory));
+		if (bundle === "tui")
+			tuiPluginInputs = inputs.flatMap(({ file, hash }) => {
+				const owner = tuiPluginOf(file);
+				return owner === undefined ? [] : [{ plugin: owner, file, hash }];
+			});
 		devModules.set(
 			`${bundle}-bundle`,
 			inputs.filter(({ file }) => !plugin(file)),
@@ -374,7 +422,7 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 	const web =
 		surface === undefined
 			? undefined
-			: createWeb({ nonce, surface, root: (fn) => host.root(fn, BACKGROUND_CONTEXT) });
+			: createWeb({ nonce, surface, root: (fn) => host.root(fn, BACKGROUND_CONTEXT), telemetry: telemetryOn });
 	try {
 		await chordPlugins.load(
 			host,
@@ -388,7 +436,7 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 							workers,
 							root: (fn, context) => host.root(fn, context),
 							store,
-							telemetry: telemetry.telemetry,
+							...(telemetry === undefined ? {} : { telemetry: telemetry.telemetry }),
 							plugins: { root: userRoot, reload: (requested) => applyPlugins(requested) },
 						}),
 					},
@@ -398,12 +446,17 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 					// The pages' code, and the user's locale pick that a page's language follows (Chord's page holds it).
 					{
 						name: "chord.telemetry",
+						// Served also while telemetry is off, refusing everyone: a page loaded while it was on (marked to
+						// record) fails `forbidden` at once and stops sending, instead of waiting unbound for a type
+						// nobody serves (`unbound_long`); a worker is not granted `ingest`. Nothing is stored.
 						facet: telemetryIngestFacet<P2Principal>({
-							target: telemetry.telemetry,
+							target: telemetry?.telemetry ?? NOTHING_STORED,
 							// Owners' pages only: a guest could open page after page (each its own budget).
-							admit: isOwner,
-							workerHost: (principal) =>
-								principal.kind === "worker" ? Session({ id: principal.session }).key : undefined,
+							admit: (principal) => telemetry !== undefined && isOwner(principal),
+							workerHost: (principal: P2Principal) =>
+								telemetry !== undefined && principal.kind === "worker"
+									? Session({ id: principal.session }).key
+									: undefined,
 							principalAttributes,
 						}),
 					},
@@ -423,8 +476,9 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 		processLogs.notice("server", `Server startup failed: ${error instanceof Error ? error.message : String(error)}`);
 		await workers.close(BACKGROUND_CONTEXT).catch(() => {});
 		await host.close(BACKGROUND_CONTEXT).catch(() => {});
-		await telemetry.close().catch(() => {});
+		await telemetry?.close().catch(() => {});
 		await store.close(BACKGROUND_CONTEXT).catch(() => {});
+		surface?.close();
 		p2Plugins.close();
 		stopLogs();
 		await new Promise<void>((resolve) => http.close(() => resolve()));
@@ -534,10 +588,12 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 						...plugins.filter((name) => !listed.has(name)),
 					]),
 				].sort();
-			const unknown = wanted.filter((name) => !listed.has(name) && !plugins.includes(name));
-			const names = wanted.filter((name) => !unknown.includes(name));
-			const rebuilt = await rebuild(names);
-			// After the build, which discovered the roots anew.
+			const loaded = plugins;
+			const rebuilt = await rebuild(wanted);
+			// Judged by Chord's discovery after the build, which discovered the roots anew when a named plugin was unknown
+			// to it: a plugin put back (or laid out as p2's own listing does not see it) is applied, not refused.
+			const discovered = new Set(chordPlugins.discovery.plugins.map(({ name }) => name));
+			const unknown = wanted.filter((name) => !discovered.has(name) && !loaded.includes(name));
 			const refusals = [
 				...unknown.map((plugin) => ({ plugin, outcome: "refused" as const, errors: ["No such plugin"] })),
 				...(await discoveryProblems()),
@@ -573,9 +629,9 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 			hostFailures.set(plugin, [...(hostFailures.get(plugin) ?? []), text]);
 		for (const step of rebuilt.result.steps)
 			for (const each of step.hosts) {
-				if ("report" in each)
+				if (each.kind === "reloaded")
 					for (const { plugin, error } of each.report.failed) fail(plugin, `${each.host}: ${errorText(error)}`);
-				else if ("error" in each)
+				else if (each.kind === "failed")
 					for (const plugin of rebuilt.changed) fail(plugin, `${each.host}: ${errorText(each.error)}`);
 			}
 		return [
@@ -586,7 +642,7 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 			...rebuilt.built.removed.map((plugin) => ({ plugin, outcome: "removed" as const })),
 		];
 	};
-	/** Discovery's problems (an invalid or missing `package.json`, a name another root has), as refusals. */
+	/** Discovery's problems (an invalid `package.json`, a folder with no plugin found, a name another root has), as refusals. */
 	const discoveryProblems = async (): Promise<PluginOutcome[]> => {
 		const reals = await Promise.all(roots.map((root) => realpath(root).catch(() => root)));
 		return chordPlugins.discovery.problems.map((problem) => {
@@ -604,6 +660,7 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 				reload: performReload,
 				runtimeDirectory: APP,
 				loadedModules: devModules,
+				tuiInputs: () => tuiPluginInputs,
 				setChanges: () => {
 					const next = currentSelection();
 					return [
@@ -686,7 +743,10 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 	const credentialAccess = async (request: IncomingMessage, ctx: Ctx): Promise<RequestAccess | undefined> => {
 		for (const resolve of (await host.registry(RequestResolvers, ctx)).value.values()) {
 			const access = resolve(request, ctx);
-			if (access?.principal === undefined && access?.origin.relayUser !== undefined)
+			if (
+				access?.principal === undefined &&
+				(access?.origin.relayUser !== undefined || access?.origin.relayGuest !== undefined)
+			)
 				return { principal: await authenticate(request, access.origin, ctx), origin: access.origin };
 			if (access !== undefined) return access;
 		}
@@ -822,8 +882,8 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 					return;
 				}
 				request.resume();
-				// A Radius user is signed in already; owner sign-in is not for them.
-				if (origin.relayUser !== undefined) {
+				// A Radius user or guest is signed in already; owner sign-in is not for them.
+				if (origin.relayUser !== undefined || origin.relayGuest !== undefined) {
 					response.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
 					response.end("Nothing on this brain is shared with you. Ask its owner for a share link.\n");
 					return;
@@ -860,7 +920,10 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 		if (sent === null) return { sent, current };
 		return current !== undefined && sent !== current ? { sent, current } : undefined;
 	};
-	/** Stale pages already reported, by who and which version: each is told the owner once per server run. */
+	/**
+	 * Stale pages already logged, by who and which version: each is logged once per server run. A log line, not a notice:
+	 * the page reloads by itself, so the owner has nothing to act on.
+	 */
 	const staleReported = new Set<string>();
 	const reportStalePage = (request: IncomingMessage, principal: P2Principal, { sent, current }: StalePage): void => {
 		const who = principalText(principal);
@@ -869,7 +932,7 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 		const key = `${who}\n${agent}\n${sent}`;
 		if (staleReported.has(key)) return;
 		staleReported.add(key);
-		processLogs.notice("stale-pages", text);
+		processLogs.append("stale-pages", "event", text);
 	};
 	// Mobile's limits: frames up to 1 MiB, 4 MiB unsent output (socket-limits.ts); Chord queues calls behind its window.
 	sockets.on("connection", (socket, request: IncomingMessage) => {
@@ -929,8 +992,9 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 				// Workers send their last spans while closing, the host records its own: the store drains after both.
 				await workers.close(BACKGROUND_CONTEXT);
 				await host.close(BACKGROUND_CONTEXT);
-				await telemetry.close();
+				await telemetry?.close();
 				await store.close(BACKGROUND_CONTEXT);
+				surface?.close();
 				p2Plugins.close();
 				stopLogs();
 				http.closeAllConnections();
@@ -999,10 +1063,33 @@ function recentErrors(since: number): string[] {
  * the caller is told) or a worker's start (the session's own notice has it).
  */
 function isOwnerNotice(error: HostError): boolean {
-	if (error.kind === "resolve_failed") return false;
-	const failure = "error" in error ? error.error : "failure" in error ? error.failure.error : undefined;
+	// A page or worker whose link the heartbeat closed (a sleeping laptop, a lost phone) is no news for the owner.
+	if (error.kind === "resolve_failed" || error.kind === "link_closed") return false;
+	const failure = hostErrorCause(error);
 	return !isChordError(failure, "released") && !isChordError(failure, "forbidden");
 }
+
+/**
+ * Logs links' protocol errors, each text at most once a minute: an outdated client retries its refused hello every few
+ * seconds, and Chord's report names no peer (its text names the peer's protocol).
+ */
+class ProtocolErrorLog {
+	/** When each text was logged last, within the last minute. */
+	readonly #logged = new Map<string, number>();
+
+	/** Logs `error` unless its text was logged within the last minute. */
+	log(error: Extract<HostError, { kind: "protocol_error" }>): void {
+		const text = hostErrorText(error);
+		const now = Date.now();
+		for (const [each, at] of this.#logged) if (now - at >= PROTOCOL_ERROR_LOG_MS) this.#logged.delete(each);
+		if (this.#logged.has(text)) return;
+		this.#logged.set(text, now);
+		console.error("p2 server:", error);
+	}
+}
+
+/** How often one protocol error is logged at most. */
+const PROTOCOL_ERROR_LOG_MS = 60_000;
 
 /** How long a signalled server may take to close before it exits anyway (below `scripts/dev.mjs`'s 10 s SIGKILL). */
 const CLOSE_DEADLINE_MS = 8000;

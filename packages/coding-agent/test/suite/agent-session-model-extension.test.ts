@@ -469,7 +469,7 @@ describe("AgentSession model and extension characterization", () => {
 		expect(extensionApi).toBeDefined();
 	});
 
-	it("allows extension commands to inspect live system prompt options", async () => {
+	it("allows extension commands to inspect snapshots of system prompt options", async () => {
 		const seenOptions: BuildSystemPromptOptions[] = [];
 		const harness = await createHarness({
 			extensionFactories: [
@@ -479,7 +479,7 @@ describe("AgentSession model and extension characterization", () => {
 						handler: async (_args, ctx) => {
 							const options = ctx.getSystemPromptOptions();
 							seenOptions.push(options);
-							options.selectedTools?.push("mutated_tool");
+							if (seenOptions.length === 1) options.selectedTools?.push("mutated_tool");
 						},
 					});
 				},
@@ -491,10 +491,10 @@ describe("AgentSession model and extension characterization", () => {
 		await harness.session.prompt("/inspect-options");
 
 		expect(seenOptions).toHaveLength(2);
-		expect(seenOptions[0]).toBe(seenOptions[1]);
+		expect(seenOptions[0]).not.toBe(seenOptions[1]);
 		expect(seenOptions[0]?.cwd).toBe(harness.tempDir);
 		expect(seenOptions[0]?.selectedTools).toContain("read");
-		expect(seenOptions[1]?.selectedTools).toContain("mutated_tool");
+		expect(seenOptions[1]?.selectedTools).not.toContain("mutated_tool");
 	});
 
 	it("allows before_agent_start handlers to inject custom messages and modify the system prompt", async () => {

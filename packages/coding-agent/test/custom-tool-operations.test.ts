@@ -83,13 +83,14 @@ describe("custom tool operation isolation", () => {
 		await read.execute("read-remote-home", { path: "~/read.txt" });
 		await write.execute("write-remote-home", { path: "~/write.txt", content: "before\n" });
 		await edit.execute("edit-remote-home", {
-			path: "~/edit.txt",
+			path: "~/@edit\u202fAM.txt",
 			edits: [{ oldText: "before", newText: "after" }],
 		});
 		await ls.execute("ls-remote-home", { path: "~/list" });
 		await find.execute("find-remote-home", { path: "~/search", pattern: "*.txt" });
 
-		expect(resolverInputs).toEqual(["~/read.txt", "~/write.txt", "~/edit.txt", "~/list", "~/search"]);
+		expect(resolverInputs).toEqual(["~/read.txt", "~/write.txt", "~/@edit\u202fAM.txt", "~/list", "~/search"]);
+		expect(backendPaths).toContain("/home/remote/@edit\u202fAM.txt");
 		expect(backendPaths.every((path) => path === "/home/remote" || path.startsWith("/home/remote/"))).toBe(true);
 	});
 

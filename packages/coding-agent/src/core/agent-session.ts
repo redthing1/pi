@@ -171,6 +171,7 @@ import {
 	diffSystemPromptSections,
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
+	type SystemPromptModel,
 } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations, shellExecutionContext } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
@@ -190,6 +191,10 @@ type QueuedUserMessage = Extract<AgentMessage, { role: "user" }>;
 interface SkillReferenceExpansion {
 	text: string;
 	skillInvocations: SkillInvocation[];
+}
+
+interface PreparedPrompt extends SkillReferenceExpansion {
+	images: ImageContent[] | undefined;
 }
 
 /**
@@ -462,6 +467,28 @@ function hasCompleteToolFlow(messages: BeforeInferenceContext["llmContext"]["mes
 // ============================================================================
 
 const INLINE_SKILL_MENTION_REGEX = /(^|[\s])\$([a-z][a-z0-9-]*)(?=$|[\s.,;:!?()[\]{}])/g;
+/** Where the leaf moves when the tree is navigated to an entry. */
+export interface TreeNavigationTarget {
+	/** New leaf, or null for the root */
+	newLeafId: string | null;
+	/** Text of a selected user or custom message, put back in the editor */
+	editorText?: string;
+}
+
+/**
+ * Resolve where the leaf moves when navigating the tree to an entry. A user or custom message
+ * moves the leaf to its parent and returns its text for the editor; any other entry becomes the leaf.
+ */
+export function resolveTreeNavigationTarget(entry: SessionEntry): TreeNavigationTarget {
+	if (entry.type === "message" && entry.message.role === "user") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.message.content, "") };
+	}
+	if (entry.type === "custom_message") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.content, "") };
+	}
+	return { newLeafId: entry.id };
+}
+
 // ============================================================================
 // AgentSession Class
 // ============================================================================
@@ -585,6 +612,8 @@ export class AgentSession {
 	private _extensionShutdownHandler?: ShutdownHandler;
 	private _extensionErrorListener?: ExtensionErrorListener;
 	private _extensionErrorUnsubscriber?: () => void;
+	// Set by bindExtensions(): reload() restarts extensions only if the host started them.
+	private _extensionsBound = false;
 
 	private _modelRuntime: ModelRuntime;
 	private _cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
@@ -823,6 +852,34 @@ export class AgentSession {
 	private _installAgentToolHooks(): void {
 		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
 		this.agent.afterToolCall = (context) => this._afterToolCall(context);
+		this.agent.missingToolError = (toolCall) => this._directCallError(toolCall.name);
+	}
+
+	/**
+	 * The error text of the model's call of `name`, a tool the turn does not have: the first answer of the active tools'
+	 * `directCallError`, with the loadout as it is now. Undefined: the loop's `Tool <name> not found`.
+	 */
+	private _directCallError(name: string): string | undefined {
+		// The registered tools: the agent's carry the descriptions `prepareLoadout` replaced.
+		const tools = this.getActiveToolNames().flatMap((active) => this._toolRegistry.get(active) ?? []);
+		let loadout: ToolLoadout | undefined;
+		for (const tool of tools) {
+			const entry = this._toolDefinitions.get(tool.name);
+			if (!entry?.definition.directCallError) continue;
+			loadout ??= this._toolLoadout(tools);
+			try {
+				const error = entry.definition.directCallError(name, loadout);
+				if (error !== undefined) return error;
+			} catch (error) {
+				this._extensionRunner.emitError({
+					extensionPath: entry.sourceInfo.path,
+					event: "direct_call_error",
+					error: error instanceof Error ? error.message : String(error),
+					stack: error instanceof Error ? error.stack : undefined,
+				});
+			}
+		}
+		return undefined;
 	}
 
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
@@ -2035,7 +2092,26 @@ export class AgentSession {
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
-		return buildSystemPrompt(this._runSystemPromptOptions ?? this._baseSystemPromptOptions);
+		return buildSystemPrompt({
+			...(this._runSystemPromptOptions ?? this._baseSystemPromptOptions),
+			model: this._promptModel(),
+		});
+	}
+
+	/** The model section's identity: always the model the next request goes to. */
+	private _promptModel(): SystemPromptModel {
+		const { id, name, provider } = this.agent.state.model;
+		return { id, name, provider };
+	}
+
+	/**
+	 * The live base prompt options, set to name the model the next request goes to. A model switch does not rebuild
+	 * them, so `before_agent_start` and `getSystemPromptOptions()` would otherwise show the model of the last rebuild,
+	 * and a prompt an extension builds from them would send it.
+	 */
+	private _currentBaseSystemPromptOptions(): NormalizedBuildSystemPromptOptions {
+		this._baseSystemPromptOptions.model = this._promptModel();
+		return this._baseSystemPromptOptions;
 	}
 
 	/** Current retry attempt (0 if not retrying) */
@@ -2057,13 +2133,14 @@ export class AgentSession {
 	}
 
 	/**
-	 * Get all configured tools with name, description, parameter schema, prompt guidelines, and source metadata.
+	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
 		return Array.from(this._toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
 			name: definition.name,
 			description: definition.description,
 			parameters: definition.parameters,
+			outputSchema: definition.outputSchema,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: this._getToolExposure(definition.name),
 			...(definition.namespace ? { namespace: definition.namespace } : {}),
@@ -2138,6 +2215,18 @@ export class AgentSession {
 		});
 	}
 
+	/** The session's tools as `prepareLoadout` and `directCallError` see them, with `declared` the active tools. */
+	private _toolLoadout(declared: AgentTool[]): ToolLoadout {
+		return {
+			declared,
+			callable: this._getCallableTools(new Set(declared.map((tool) => tool.name))),
+			registered: [...this._toolRegistry.values()],
+			getExposure: (name) => this._getToolExposure(name),
+			getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
+			getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
+		};
+	}
+
 	/**
 	 * Set the agent's tools for the given active tool names and return them. The active tools are
 	 * the registered, non-hidden ones; they are declared to the model. Active tools with a
@@ -2161,14 +2250,7 @@ export class AgentSession {
 		const hidden = new Set<string>();
 		let declared = tools;
 		if (hooks.length > 0) {
-			const loadout: ToolLoadout = {
-				declared: tools,
-				callable: this._getCallableTools(new Set(tools.map((tool) => tool.name))),
-				registered: [...this._toolRegistry.values()],
-				getExposure: (name) => this._getToolExposure(name),
-				getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
-				getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
-			};
+			const loadout = this._toolLoadout(tools);
 			const descriptions = new Map<string, string>();
 			for (const { definition, sourceInfo } of hooks) {
 				try {
@@ -2307,6 +2389,7 @@ export class AgentSession {
 			appendSystemPrompt,
 			selectedTools: validToolNames,
 			hiddenTools: [...this._hiddenDeclarations],
+			model: this._promptModel(),
 			toolSnippets,
 			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
 		});
@@ -2329,6 +2412,8 @@ export class AgentSession {
 		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
+		// The model may have changed since the options were built (setModel, cycleModel, extensions).
+		options.model = this._promptModel();
 		const sections = diffSystemPromptSections(
 			getCurrentSystemMessage(messages)?.sections ?? {},
 			buildSystemPromptSections(options),
@@ -2525,7 +2610,7 @@ export class AgentSession {
 		}
 
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._baseSystemPromptOptions);
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._currentBaseSystemPromptOptions());
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
@@ -2680,7 +2765,8 @@ export class AgentSession {
 	 * Send a prompt to the agent.
 	 * - Handles extension commands (registered via pi.registerCommand) immediately, even during streaming or compaction
 	 * - Expands file-based prompt templates by default
-	 * - During streaming, queues via steer() or followUp() based on streamingBehavior option
+	 * - During streaming, queues via steer() or followUp() based on streamingBehavior option,
+	 *   also when another prompt starts a run while this one is being prepared
 	 * - Validates model and API key before sending (when not streaming)
 	 * @throws Error if streaming and no streamingBehavior specified
 	 * @throws Error if no model selected or no API key available (when not streaming)
@@ -2711,26 +2797,41 @@ export class AgentSession {
 		}
 
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
-		// start meanwhile (#9154). _startRun marks the run active synchronously, so there is no gap.
+		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		let prepared: { trigger: BeforeAgentStartTrigger; skillInvocations: SkillInvocation[] } | undefined;
+		let prepared: PreparedPrompt | undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
+			if (!prepared) return;
+			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
+			if (this.isStreaming) {
+				await this._queuePrompt(prepared, options);
+				return;
+			}
+			await this._validateModelAndAuth();
 		} finally {
 			this._promptPreflightCount--;
 		}
-		if (prepared)
-			await this._startRun(prepared.trigger, () => preflightResult?.("started"), prepared.skillInvocations);
+		// Check again: validating auth and returning from the awaits above yield, so a prompt sent in
+		// the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
+		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
+		// separates this check from _startRun marking the run active, so only one prompt can start.
+		if (this.isStreaming) {
+			await this._queuePrompt(prepared, options);
+			return;
+		}
+		await this._startRun(
+			{ messageType: "user", prompt: prepared.text, images: prepared.images },
+			() => preflightResult?.("started"),
+			prepared.skillInvocations,
+		);
 	}
 
 	/**
-	 * Run input hooks, expand templates, queue while streaming, and validate model and auth.
-	 * Returns the run trigger, or undefined when the prompt was handled or queued.
+	 * Run input hooks and expand skills and templates.
+	 * Returns the expanded prompt, or undefined when an input handler handled it.
 	 */
-	private async _preparePrompt(
-		text: string,
-		options?: PromptOptions,
-	): Promise<{ trigger: BeforeAgentStartTrigger; skillInvocations: SkillInvocation[] } | undefined> {
+	private async _preparePrompt(text: string, options?: PromptOptions): Promise<PreparedPrompt | undefined> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 
@@ -2756,23 +2857,11 @@ export class AgentSession {
 			skillInvocations = expanded.skillInvocations;
 		}
 
-		// If streaming, queue via steer() or followUp() based on option
-		if (this.isStreaming) {
-			if (!options?.streamingBehavior) {
-				throw new Error(
-					"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
-				);
-			}
-			if (options.streamingBehavior === "followUp") {
-				await this._queueFollowUp(expandedText, currentImages, skillInvocations);
-			} else {
-				await this._queueSteer(expandedText, currentImages, skillInvocations);
-			}
-			preflightResult?.("queued");
-			return undefined;
-		}
+		return { text: expandedText, images: currentImages, skillInvocations };
+	}
 
-		// Validate model
+	/** Throw when no model is selected or its provider has no usable auth. */
+	private async _validateModelAndAuth(): Promise<void> {
 		if (!this.model) {
 			throw new Error(formatNoModelSelectedMessage());
 		}
@@ -2791,8 +2880,6 @@ export class AgentSession {
 			}
 			throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
 		}
-
-		return { trigger: { messageType: "user", prompt: expandedText, images: currentImages }, skillInvocations };
 	}
 
 	/** Retry an unfinished turn without adding another user message or session branch. */
@@ -2818,6 +2905,24 @@ export class AgentSession {
 		this._agentRunAbortRequested = false;
 		this._agentRunAbortReason = undefined;
 		await this._runAgent(() => this.agent.continue());
+	}
+
+	/** Queue an expanded prompt into the active run by its streamingBehavior; throws without one. */
+	private async _queuePrompt(
+		{ text, images, skillInvocations }: PreparedPrompt,
+		options: PromptOptions | undefined,
+	): Promise<void> {
+		if (!options?.streamingBehavior) {
+			throw new Error(
+				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+			);
+		}
+		if (options.streamingBehavior === "followUp") {
+			await this._queueFollowUp(text, images, skillInvocations);
+		} else {
+			await this._queueSteer(text, images, skillInvocations);
+		}
+		options.preflightResult?.("queued");
 	}
 
 	/**
@@ -4081,6 +4186,7 @@ export class AgentSession {
 			this._extensionErrorListener = bindings.onError;
 		}
 
+		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		await this._extensionRunner.emit(this._sessionStartEvent);
 		this._extensionRunner.reportUnhandledMcpServers();
@@ -4236,6 +4342,10 @@ export class AgentSession {
 						this._emit({ type: "entry_appended", entry });
 					}
 				},
+				appendUsage: ({ kind, provider, model, usage, note }) => {
+					const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
+					this._emit({ type: "entry_appended", entry });
+				},
 				setSessionName: (name) => {
 					this.setSessionName(name);
 				},
@@ -4301,7 +4411,7 @@ export class AgentSession {
 					})();
 				},
 				getSystemPrompt: () => this.systemPrompt,
-				getSystemPromptOptions: () => this._baseSystemPromptOptions,
+				getSystemPromptOptions: () => this._currentBaseSystemPromptOptions(),
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
 			},
@@ -4541,12 +4651,7 @@ export class AgentSession {
 			includeAllExtensionTools: true,
 		});
 
-		const hasBindings =
-			this._extensionUIContext ||
-			this._extensionCommandContextActions ||
-			this._extensionShutdownHandler ||
-			this._extensionErrorListener;
-		if (hasBindings) {
+		if (this._extensionsBound) {
 			await options?.beforeSessionStart?.();
 			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
 			this._extensionRunner.reportUnhandledMcpServers();
@@ -4756,6 +4861,7 @@ export class AgentSession {
 			cancelled: result.cancelled,
 			truncated: result.truncated,
 			fullOutputPath: result.fullOutputPath,
+			...(result.fullOutputError === undefined ? {} : { fullOutputError: result.fullOutputError }),
 			timestamp: Date.now(),
 			excludeFromContext: options?.excludeFromContext,
 		};
@@ -4846,9 +4952,15 @@ export class AgentSession {
 		}
 
 		const oldLeafId = this.sessionManager.getLeafId();
+		const targetEntry = this.sessionManager.getEntry(targetId);
+		if (!targetEntry) {
+			throw new Error(`Entry ${targetId} not found`);
+		}
+		const { newLeafId, editorText } = resolveTreeNavigationTarget(targetEntry);
 
-		// No-op if already at target
-		if (targetId === oldLeafId) {
+		// No-op only when the selected entry is the leaf and stays the leaf. A user or custom message at the
+		// leaf moves it to the parent; one whose parent is the leaf still returns its text for the editor.
+		if (targetId === oldLeafId && newLeafId === targetId) {
 			return { cancelled: false };
 		}
 
@@ -4857,16 +4969,12 @@ export class AgentSession {
 			throw new Error("No model available for summarization");
 		}
 
-		const targetEntry = this.sessionManager.getEntry(targetId);
-		if (!targetEntry) {
-			throw new Error(`Entry ${targetId} not found`);
-		}
-
-		// Collect entries to summarize (from old leaf to common ancestor)
+		// Collect entries to summarize (from old leaf to the common ancestor with the new leaf). A selected
+		// user or custom message leaves the context too, so it is summarized with the rest of the branch.
 		const { entries: entriesToSummarize, commonAncestorId } = collectEntriesForBranchSummary(
 			this.sessionManager,
 			oldLeafId,
-			targetId,
+			newLeafId,
 		);
 
 		// Prepare event data - mutable so extensions can override
@@ -4955,23 +5063,6 @@ export class AgentSession {
 				summaryText = extensionSummary.summary;
 				summaryDetails = extensionSummary.details;
 				summaryUsage = extensionSummary.usage;
-			}
-
-			// Determine the new leaf position based on target type
-			let newLeafId: string | null;
-			let editorText: string | undefined;
-
-			if (targetEntry.type === "message" && targetEntry.message.role === "user") {
-				// User message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.message.content, "");
-			} else if (targetEntry.type === "custom_message") {
-				// Custom message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.content, "");
-			} else {
-				// Non-user message: leaf = selected node
-				newLeafId = targetId;
 			}
 
 			// Switch leaf (with or without summary)
@@ -5202,9 +5293,9 @@ export class AgentSession {
 	// =========================================================================
 
 	/**
-	 * Get text content of last assistant message.
+	 * Get text content of the last assistant reply.
 	 * Useful for /copy command.
-	 * @returns Text content, or undefined if no assistant message exists
+	 * @returns Text content, or undefined if no assistant message exists or the last reply has no text
 	 */
 	getLastAssistantText(): string | undefined {
 		const lastAssistant = this.messages
@@ -5213,8 +5304,9 @@ export class AgentSession {
 			.find((m) => {
 				if (m.role !== "assistant") return false;
 				const msg = m as AssistantMessage;
-				// Skip aborted messages with no content
-				if (msg.stopReason === "aborted" && msg.content.length === 0) return false;
+				// Skip messages without text from a turn that did not end normally: aborted, failed or only
+				// calling tools (#12119). A reply that ended normally stays the last reply even without text.
+				if (msg.stopReason !== "stop" && !msg.content.some((c) => c.type === "text" && c.text.trim())) return false;
 				return true;
 			});
 

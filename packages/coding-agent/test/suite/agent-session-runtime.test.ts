@@ -12,7 +12,7 @@ import {
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
-import { SessionManager } from "../../src/core/session-manager.ts";
+import { getDefaultSessionDir, SessionManager } from "../../src/core/session-manager.ts";
 import type {
 	AgentToolResult,
 	ExtensionAPI,
@@ -40,7 +40,13 @@ describe("AgentSessionRuntime characterization", () => {
 
 	async function createRuntimeForTest(
 		extensionFactory: ExtensionFactory,
-		options?: { cwd?: string; bootstrapModel?: boolean; bootstrapThinkingLevel?: boolean; inMemory?: boolean },
+		options?: {
+			cwd?: string;
+			sessionDir?: string;
+			bootstrapModel?: boolean;
+			bootstrapThinkingLevel?: boolean;
+			inMemory?: boolean;
+		},
 	) {
 		const tempDir =
 			options?.cwd ?? join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -108,7 +114,9 @@ describe("AgentSessionRuntime characterization", () => {
 		const runtime = await createAgentSessionRuntime(createRuntime, {
 			cwd: tempDir,
 			agentDir: tempDir,
-			sessionManager: options?.inMemory ? SessionManager.inMemory(tempDir) : SessionManager.create(tempDir),
+			sessionManager: options?.inMemory
+				? SessionManager.inMemory(tempDir)
+				: SessionManager.create(tempDir, options?.sessionDir),
 		});
 		await runtime.session.bindExtensions({});
 
@@ -274,6 +282,60 @@ describe("AgentSessionRuntime characterization", () => {
 		await runtime.session.prompt("next prompt");
 
 		expect(capturedRoles).toEqual(["system", "user"]);
+	});
+
+	it("keeps a custom session directory across resume, new session and fork", async () => {
+		const cwd = join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		const sessionDir = join(cwd, "custom-sessions");
+		const { runtime } = await createRuntimeForTest(() => {}, { cwd, sessionDir });
+		await runtime.session.prompt("hello");
+		const firstSessionFile = runtime.session.sessionFile!;
+		await runtime.newSession();
+
+		await runtime.switchSession(firstSessionFile);
+		expect(runtime.session.sessionManager.getCustomSessionDir()).toBe(sessionDir);
+
+		await runtime.newSession();
+		expect(parse(runtime.session.sessionFile!).dir).toBe(sessionDir);
+
+		await runtime.switchSession(firstSessionFile);
+		await runtime.fork(runtime.session.sessionManager.getLeafId()!, { position: "at" });
+		expect(parse(runtime.session.sessionFile!).dir).toBe(sessionDir);
+	});
+
+	it.each([false, true])(
+		"carries only an explicit session directory across a cross-project import (custom=%s)",
+		async (custom) => {
+			const cwd = join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+			const sessionDir = custom ? join(cwd, "custom-sessions") : undefined;
+			const { runtime } = await createRuntimeForTest(() => {}, { cwd, sessionDir });
+			const project = join(cwd, "other");
+			mkdirSync(project);
+			const original = SessionManager.create(project, join(cwd, "exports"));
+			original.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+			await runtime.importFromJsonl(original.getSessionFile()!);
+			expect(runtime.cwd).toBe(project);
+			expect(runtime.session.sessionManager.getCustomSessionDir()).toBe(sessionDir);
+			await runtime.newSession();
+			expect(runtime.session.sessionManager.getSessionDir()).toBe(sessionDir ?? getDefaultSessionDir(project));
+		},
+	);
+
+	it("clones a session continued in another cwd into that cwd", async () => {
+		const cwd = join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		const sessionDir = join(cwd, "custom-sessions");
+		const { runtime } = await createRuntimeForTest(() => {}, { cwd, sessionDir });
+		const removedCwd = join(cwd, "removed");
+		mkdirSync(removedCwd);
+		const original = SessionManager.create(removedCwd, sessionDir);
+		original.appendMessage({ role: "user", content: "hello", timestamp: Date.now() });
+		rmSync(removedCwd, { recursive: true });
+
+		await runtime.switchSession(original.getSessionFile()!, { cwdOverride: cwd });
+		await runtime.fork(runtime.session.sessionManager.getLeafId()!, { position: "at" });
+
+		expect(realpathSync(runtime.cwd)).toBe(realpathSync(cwd));
+		expect(realpathSync(runtime.session.sessionManager.getHeader()!.cwd)).toBe(realpathSync(cwd));
 	});
 
 	// #11060

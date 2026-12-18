@@ -259,6 +259,7 @@ describe("edit tool TUI rendering", () => {
 		);
 		tui.addChild(component);
 		tui.start();
+		component.setArgsComplete();
 
 		await waitForRenderedText(
 			() => component.render(80).join("\n"),
@@ -300,6 +301,7 @@ describe("edit tool TUI rendering", () => {
 		);
 		tui.addChild(component);
 		tui.start();
+		component.setArgsComplete();
 
 		await waitForRenderedText(
 			() => component.render(80).join("\n"),

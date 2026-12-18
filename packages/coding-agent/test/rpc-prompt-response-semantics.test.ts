@@ -16,6 +16,8 @@ import type { LoadExtensionsResult } from "../src/core/extensions/index.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { runRpcMode } from "../src/modes/rpc/rpc-mode.ts";
+import type * as Shell from "../src/utils/shell.ts";
+import { killTrackedDetachedChildren } from "../src/utils/shell.ts";
 import { createInMemoryModelRegistry, getModelRuntime } from "./model-runtime-test-utils.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "./utilities.ts";
 
@@ -36,6 +38,11 @@ vi.mock("../src/core/output-guard.js", () => ({
 }));
 
 vi.mock("../src/modes/interactive/theme/theme.js", () => ({ theme: {} }));
+
+vi.mock("../src/utils/shell.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof Shell>();
+	return { ...actual, killTrackedDetachedChildren: vi.fn(actual.killTrackedDetachedChildren) };
+});
 
 vi.mock("../src/modes/rpc/jsonl.js", () => ({
 	attachJsonlLineReader: vi.fn((_stream: NodeJS.ReadableStream, onLine: (line: string) => void) => {
@@ -96,7 +103,7 @@ async function createRuntimeHost(options: {
 	const tempDir = join(tmpdir(), `pi-rpc-prompt-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(tempDir, { recursive: true });
 
-	const model = options.model ?? getModel("anthropic", "claude-sonnet-4-5");
+	const model = options.model ?? getModel("anthropic", "claude-sonnet-4-6");
 	if (!model) {
 		throw new Error("Test model not found");
 	}
@@ -144,6 +151,7 @@ async function createRuntimeHost(options: {
 		fork: vi.fn(async () => ({ cancelled: true, selectedText: "" })),
 		dispose: vi.fn(async () => {}),
 		setRebindSession: vi.fn(),
+		takeUnreportedDiagnostics: () => [],
 	} as unknown as AgentSessionRuntime;
 
 	return {
@@ -177,6 +185,30 @@ async function startRpcMode(options: Parameters<typeof createRuntimeHost>[0]): P
 	return { lineHandler: rpcIo.lineHandler!, runtimeHost, cleanup };
 }
 
+// RPC normally exits the process. Isolate stdin and signal listeners for every simulated instance.
+const signals: NodeJS.Signals[] = ["SIGTERM", "SIGHUP"];
+let savedSignalListeners: Array<[NodeJS.Signals, NodeJS.SignalsListener[]]> = [];
+let savedEndListeners: Array<() => void> = [];
+
+beforeEach(() => {
+	savedSignalListeners = signals.map((signal) => [signal, process.listeners(signal)]);
+	savedEndListeners = process.stdin.listeners("end") as Array<() => void>;
+	for (const signal of signals) process.removeAllListeners(signal);
+	process.stdin.removeAllListeners("end");
+});
+
+afterEach(() => {
+	for (const signal of signals) process.removeAllListeners(signal);
+	process.stdin.removeAllListeners("end");
+	for (const [signal, listeners] of savedSignalListeners) {
+		for (const listener of listeners) process.on(signal, listener);
+	}
+	for (const listener of savedEndListeners) process.stdin.on("end", listener);
+	rpcIo.outputLines = [];
+	rpcIo.lineHandler = undefined;
+	vi.restoreAllMocks();
+});
+
 describe("RPC prompt response semantics", () => {
 	it("does not rebind twice after a successful session replacement", async () => {
 		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
@@ -207,12 +239,6 @@ describe("RPC prompt response semantics", () => {
 		} finally {
 			await cleanup();
 		}
-	});
-
-	afterEach(() => {
-		vi.restoreAllMocks();
-		rpcIo.outputLines = [];
-		rpcIo.lineHandler = undefined;
 	});
 
 	it("exits non-zero without reading commands after an extension requests failed startup shutdown", async () => {
@@ -511,12 +537,6 @@ describe("RPC prompt response semantics", () => {
 });
 
 describe("RPC extension shutdown requests", () => {
-	afterEach(() => {
-		rpcIo.outputLines = [];
-		rpcIo.lineHandler = undefined;
-		vi.restoreAllMocks();
-	});
-
 	// #11599: an async ctx.shutdown() while idle must not wait for another stdin command.
 	it("shuts down an idle session when an extension requests shutdown asynchronously", async () => {
 		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
@@ -611,31 +631,6 @@ describe("RPC extension shutdown requests", () => {
 });
 
 describe("RPC shutdown triggers", () => {
-	// Earlier tests leave RPC instances listening (process.exit never runs). Detach every signal and
-	// stdin "end" listener so emitted triggers reach only this test's instance, then restore them.
-	const signals: NodeJS.Signals[] = ["SIGTERM", "SIGHUP"];
-	let savedSignalListeners: Array<[NodeJS.Signals, NodeJS.SignalsListener[]]> = [];
-	let savedEndListeners: Array<() => void> = [];
-
-	beforeEach(() => {
-		savedSignalListeners = signals.map((signal) => [signal, process.listeners(signal)]);
-		savedEndListeners = process.stdin.listeners("end") as Array<() => void>;
-		for (const signal of signals) process.removeAllListeners(signal);
-		process.stdin.removeAllListeners("end");
-	});
-
-	afterEach(() => {
-		for (const signal of signals) process.removeAllListeners(signal);
-		process.stdin.removeAllListeners("end");
-		for (const [signal, listeners] of savedSignalListeners) {
-			for (const listener of listeners) process.on(signal, listener);
-		}
-		for (const listener of savedEndListeners) process.stdin.on("end", listener);
-		rpcIo.outputLines = [];
-		rpcIo.lineHandler = undefined;
-		vi.restoreAllMocks();
-	});
-
 	async function startWithSlowDispose() {
 		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
 		vi.spyOn(process.stdin, "pause").mockImplementation(() => process.stdin);
@@ -681,6 +676,24 @@ describe("RPC shutdown triggers", () => {
 			await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(143));
 			expect(exitSpy).toHaveBeenCalledTimes(1);
 			expect(runtimeHost.dispose).toHaveBeenCalledTimes(1);
+		} finally {
+			await cleanup();
+		}
+	});
+
+	// On Windows, dispose() kills a running `bash` command with an asynchronous taskkill, which lost the
+	// race with process.exit and left the command's processes running.
+	it("kills tracked shell trees after dispose on stdin EOF", async () => {
+		vi.mocked(killTrackedDetachedChildren).mockClear();
+		const { runtimeHost, exitSpy, finishDispose, cleanup } = await startWithSlowDispose();
+		try {
+			process.stdin.emit("end");
+			await vi.waitFor(() => expect(runtimeHost.dispose).toHaveBeenCalledTimes(1));
+			expect(killTrackedDetachedChildren).not.toHaveBeenCalled();
+
+			finishDispose();
+			await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(0));
+			expect(killTrackedDetachedChildren).toHaveBeenCalledTimes(1);
 		} finally {
 			await cleanup();
 		}

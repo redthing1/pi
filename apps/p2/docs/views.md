@@ -8,11 +8,11 @@ Their selections and annotations reach the agent with their next message. Plugin
 ## What it does
 
 - **The agent** opens and arranges views with code-mode tools in the namespace `view` (`tool.ts`, extension
-  `p2-views`): `view_list` (the views, the last arrangement, selections, unresolved annotations), `view_open`
-  (`{kind, item?, title?, id?}`, returns `{id}`; an existing ID shows that view again), `view_close`, `view_arrange`
-  and `view_resolve`. Each returns a structured value. The prompt lists only the namespace's one-line description
+  `p2-views`): `view__list` (the views, the last arrangement, selections, unresolved annotations), `view__open`
+  (`{kind, item?, title?, id?}`, returns `{id}`; an existing ID shows that view again), `view__close`, `view__arrange`
+  and `view__resolve`. Each returns a structured value. The prompt lists only the namespace's one-line description
   (code mode's section); `describeNamespace("view")` gives its instructions. Artifacts open as views through
-  `artifact_open` (docs/artifacts.md).
+  `artifact__open` (docs/artifacts.md).
 - **View kinds** (`ViewKinds`, `@p2/app/v1/web`, `src/web/view-kinds.ts`): a web facet contributes
   `{ <kind>: { Pane } }`. A pane gets `PaneProps`: `session`, `item` (what the view shows: a file, a path, an
   artifact's or a plugin item's ID), `inline` (true in the transcript, false beside it), `view` (beside the transcript
@@ -39,7 +39,7 @@ Their selections and annotations reach the agent with their next message. Plugin
 - **Selections**: a text selection in a pane (`usePaneSelection` in `pane-kit.tsx`), or an html artifact's own
   `p2view.select(summary, data)`, becomes the view's selection. In an item shown in the transcript (an artifact a
   script showed) no view holds it: `selectInline` keeps it in the document's `inline` list, one per item (kind and
-  ID), carried and listed as the views' are (`view_list` gives it with `view: "transcript"`).
+  ID), carried and listed as the views' are (`view__list` gives it with `view: "transcript"`).
 - **Annotations** (`annotate.tsx`): the top bar's pencil turns on the annotation layer.
   - *Comment* and *Remove* mark the selected text in any pane, the transcript included.
   - *Draw* takes strokes over any pane. Each drawing is saved with the text found under it. An html page's frame
@@ -48,7 +48,8 @@ Their selections and annotations reach the agent with their next message. Plugin
   - Drawings are drawn over their pane, stretched with it.
 - **What the next message carries**: the send router `views` adds a `<views>` block after the person's text. The block
   holds the selections and annotations no message carried yet. Other plugins add their own blocks through
-  `MessageContexts` (`contract.ts`, keyed by plugin; e.g. the artifacts plugin's new page errors), each carried once
+  `MessageContexts` (`contract.ts`, keyed by plugin, given the message being sent; e.g. the artifacts plugin's new
+  page errors, the scope prompt's scope staged for that message), each carried once
   and noted on the message. The model sees the blocks, but the transcript shows only the person's text, with a note
   (entry kind `p2.view-input`, `TranscriptEntries`). The composer's chip shows what will go along; its × drops it. In
   chat mode, the chat-mode router takes the message first, so no context goes along.
@@ -75,7 +76,7 @@ The layout is per device because a phone and a desktop want different arrangemen
 bring it to the front. A phone switches to a view only if the agent showed it in the last minute, so opening a session
 shows its chat.
 
-The agent can also arrange the panes (`view_arrange`, `layout.ts` `arrangementError`). A node is a view ID
+The agent can also arrange the panes (`view__arrange`, `layout.ts` `arrangementError`). A node is a view ID
 (`transcript` is the chat), `{ tabs: [IDs], active }`, or `{ row | column: [nodes], sizes }`. Each device adopts the
 newest arrangement once (`Layout.arranged` keeps its stamp) and hides the views it leaves out. The person may
 rearrange afterwards, and a later arrangement replaces their layout again. Phones keep showing one pane at a time.
@@ -96,7 +97,7 @@ design docs (`rooms-v2.md`, `rooms-v3/`, `rooms-v3-model.md`) stay as history.
 - The top bar's `.topbar` keeps its order above the notices inside the chat's pane (`views.css`), as
   `owner-notices.css` orders it in `.main`.
 - `plugins/chat/web.tsx`: the top bar's `view-actions` slot holds Annotate, and Views once the session has views.
-- The composer's `composer:views` chip, `ToolActivities` (`view_*`), `TranscriptEntries` (`p2.view-input`, web and
+- The composer's `composer:views` chip, `ToolActivities` (`view__*`), `TranscriptEntries` (`p2.view-input`, web and
   TUI), `SendRouters` (`views`).
 
 ## Tests

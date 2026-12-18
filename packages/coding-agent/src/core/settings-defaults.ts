@@ -28,7 +28,6 @@ export const SETTINGS_DEFAULTS = {
 		},
 	},
 	hideThinkingBlock: false,
-	showCacheMissNotices: false,
 	quietStartup: false,
 	defaultProjectTrust: "ask",
 	collapseChangelog: false,
@@ -51,13 +50,20 @@ export const SETTINGS_DEFAULTS = {
 	markdown: {
 		codeBlockIndent: "  ",
 		mermaid: "streaming",
+		showLinkUrls: false,
 	},
 	warnings: {
 		anthropicExtraUsage: true,
 	},
+	notices: {
+		cacheMisses: false,
+		cacheWarming: false,
+		compactionCosts: false,
+		reasoningDrops: false,
+	},
 	codemode: {
 		mode: "on",
-		inlineBudget: 3000,
+		inlineBudget: 0,
 	},
 	cacheWarming: "streaming",
 	tuiMode: "regular",

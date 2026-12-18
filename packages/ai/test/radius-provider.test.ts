@@ -76,6 +76,7 @@ describe("Radius provider catalogs", () => {
 		await store.write("radius", {
 			models: getRadiusModelsFromConfig("radius", radiusConfig()),
 			checkedAt: Date.now(),
+			source: "https://radius.example",
 		});
 		const models = createModels({ modelsStore: store });
 		models.setProvider(radiusProvider({ gateway: "https://radius.example" }));

@@ -17,7 +17,7 @@
 		"build:native:darwin": "bun run --cwd packages/tui build:native:darwin",
 		"build:native:linux": "bun run --cwd packages/tui build:native:linux",
 		"build:native:win32": "bun run --cwd packages/tui build:native:win32",
-		"check": "node scripts/biome-check.mjs --write && bun run check:pinned-deps && bun run check:declared-deps && bun run check:runtime-deps && bun run check:local-pi-install && bun run check:ts-imports && bun run check:entry-graphs && bun run check:model-data && tsc --noEmit && bun run check:browser-smoke",
+		"check": "node scripts/biome-check.mjs --write && node scripts/check-model-type-comparison.mjs && bun run check:pinned-deps && bun run check:declared-deps && bun run check:runtime-deps && bun run check:local-pi-install && bun run check:ts-imports && bun run check:entry-graphs && bun run check:model-data && tsc --noEmit && bun run check:browser-smoke",
 		"check:browser-smoke": "bun scripts/check-browser-smoke.mjs",
 		"check:declared-deps": "node scripts/check-declared-deps.mjs",
 		"check:pinned-deps": "bun scripts/check-pinned-deps.mjs",
