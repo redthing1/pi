@@ -107,7 +107,7 @@ function trimTrailingEmptyLines(lines: readonly string[]): string[] {
 }
 function formatWriteCall(
 	args: { path?: string; file_path?: string; content?: string } | undefined,
-	options: ToolRenderResultOptions,
+	options: ToolRenderResultOptions & { isError: boolean },
 	theme: Theme,
 	cache: WriteHighlightCache | undefined,
 	highlighter: CodeHighlighter,
@@ -116,10 +116,11 @@ function formatWriteCall(
 	const rawPath = str(args?.file_path ?? args?.path);
 	const fileContent = str(args?.content);
 	const pathDisplay = renderToolPath(rawPath, theme, cwd);
-	let text = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`;
+	const title = options.isPartial ? "Writing" : options.isError ? "Failed to write" : "Wrote";
+	let text = `${theme.fg("toolTitle", theme.bold(title))} ${pathDisplay}`;
 
 	if (fileContent === null) {
-		text += `\n\n${theme.fg("error", "[invalid content arg - expected string]")}`;
+		text += `\n${theme.fg("error", "[invalid content arg - expected string]")}`;
 	} else if (fileContent) {
 		const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
 		const renderedLines = lang
@@ -130,7 +131,7 @@ function formatWriteCall(
 		const maxLines = options.expanded ? lines.length : 10;
 		const displayLines = lines.slice(0, maxLines);
 		const remaining = lines.length - maxLines;
-		text += `\n\n${displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line)))).join("\n")}`;
+		text += `\n${displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line)))).join("\n")}`;
 		if (remaining > 0) {
 			text += `${theme.fg("muted", `\n... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 		}
@@ -169,7 +170,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		component.setText(
 			formatWriteCall(
 				renderArgs,
-				{ expanded: context.expanded, isPartial: context.isPartial },
+				{ expanded: context.expanded, isPartial: context.isPartial, isError: context.isError },
 				theme,
 				component.cache,
 				component.highlighter,

@@ -424,7 +424,13 @@ export {
 	type WriteToolOptions,
 	withFileMutationQueue,
 } from "./core/tools/index.ts";
-export { formatReadLineRange, renderShellCommand, startToolTimer, toolTimerText } from "./core/tools/render-utils.ts";
+export {
+	fitLabel,
+	formatReadLineRange,
+	renderShellCommand,
+	startToolTimer,
+	toolTimerText,
+} from "./core/tools/render-utils.ts";
 export {
 	hasTrustRequiringProjectResources,
 	type ProjectTrustDecision,
@@ -478,6 +484,7 @@ export {
 	CustomEditor,
 	type CustomEditorOptions,
 	CustomMessageComponent,
+	DiffView,
 	DynamicBorder,
 	ExtensionEditorComponent,
 	ExtensionInputComponent,

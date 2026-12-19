@@ -1,11 +1,9 @@
 import {
-	Box,
 	type Component,
 	Container,
 	getCapabilities,
 	Image,
 	MouseRegion,
-	Spacer,
 	Text,
 	type TUI,
 	type TuiMouseEvent,
@@ -50,20 +48,14 @@ export interface ToolExecutionSnapshot {
 
 export class ToolExecutionComponent extends Container {
 	onInvalidate?: () => void;
-	private contentBox: Box;
-	private contentText: Text;
-	private contentTextRegion: MouseRegion;
-	private selfRenderContainer: Container;
-	private selfRenderHeight = 0;
-	// Self-rendered output for the content lines it was built from, so an unchanged tool returns the same array.
-	private selfLines?: { source: readonly string[]; lines: readonly string[] };
+	private contentHeight = 0;
+	private framed?: { source: readonly string[]; width: number; lines: string[] };
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
 	private rendererState: any = {};
 	private imageComponents: Image[] = [];
 	/** Inputs of imageComponents, so updateDisplay can reuse images and keep their converted PNG data. */
 	private imageSources: Array<{ data: string; mimeType: string; widthCells: number }> = [];
-	private imageSpacers: Spacer[] = [];
 	private toolName: string;
 	private toolCallId: string;
 	private args: any;
@@ -80,7 +72,6 @@ export class ToolExecutionComponent extends Container {
 	/** `updateArgs()` ran since the last display update; the next render applies it. */
 	private argsPending = false;
 	private result?: ToolExecutionResultSnapshot;
-	private hideComponent = false;
 
 	constructor(
 		toolName: string,
@@ -103,22 +94,6 @@ export class ToolExecutionComponent extends Container {
 		this.ui = ui;
 		this.cwd = cwd;
 
-		this.addChild(new Spacer(1));
-
-		// Always create all shell variants. contentBox is used for default renderer-based composition.
-		// selfRenderContainer is used when the tool renders its own framing.
-		// contentText is reserved for generic fallback rendering when no tool definition exists.
-		this.contentBox = new Box(1, 1, (text: string) => theme.bg("toolPendingBg", text));
-		this.contentText = new Text("", 1, 1, (text: string) => theme.bg("toolPendingBg", text));
-		this.contentTextRegion = this.createResultRegion(this.contentText);
-		this.selfRenderContainer = new Container();
-
-		if (this.hasRendererDefinition()) {
-			this.addChild(this.getRenderShell() === "self" ? this.selfRenderContainer : this.contentBox);
-		} else {
-			this.addChild(this.contentTextRegion);
-		}
-
 		this.updateDisplay();
 	}
 
@@ -128,14 +103,6 @@ export class ToolExecutionComponent extends Container {
 
 	private getResultRenderer(): ToolDefinition<any, any>["renderResult"] | undefined {
 		return this.toolDefinition?.renderResult;
-	}
-
-	private hasRendererDefinition(): boolean {
-		return this.toolDefinition !== undefined;
-	}
-
-	private getRenderShell(): "default" | "self" {
-		return this.toolDefinition?.renderShell ?? "default";
 	}
 
 	private get displayArgs() {
@@ -194,12 +161,14 @@ export class ToolExecutionComponent extends Container {
 		return new Text(text, 0, 0);
 	}
 
+	private toggleResult(event: TuiMouseEvent) {
+		if (!this.result || event.type !== "click" || event.button !== "left") return undefined;
+		this.setExpanded(!this.expanded);
+		return { handled: true };
+	}
+
 	private createResultRegion(component: Component): MouseRegion {
-		return new MouseRegion(component, (event) => {
-			if (!this.result || event.type !== "click" || event.button !== "left") return undefined;
-			this.setExpanded(!this.expanded);
-			return { handled: true };
-		});
+		return new MouseRegion(component, (event) => this.toggleResult(event));
 	}
 
 	/**
@@ -292,152 +261,113 @@ export class ToolExecutionComponent extends Container {
 
 	override invalidate(): void {
 		super.invalidate();
+		for (const image of this.imageComponents) image.invalidate();
 		this.updateDisplay();
 		this.onInvalidate?.();
 	}
 
+	private layout(width: number) {
+		const self = this.toolDefinition?.renderShell === "self";
+		const pad = self ? 0 : Math.min(this.outputPad, Math.floor((width - 1) / 2));
+		const marker = !self && width - pad * 2 >= 3 ? 2 : 0;
+		return { pad, marker, inner: width - pad * 2 - marker };
+	}
+
 	override render(width: number): readonly string[] {
 		if (this.argsPending) this.updateDisplay();
-		if (this.hideComponent) {
-			this.selfLines = undefined;
-			return [];
+		if (width < 1) return [];
+		const { pad, marker, inner } = this.layout(width);
+		const content = super.render(inner);
+		this.contentHeight = content.length;
+		if (this.framed?.source === content && this.framed.width === width) return this.framed.lines;
+
+		const lines: string[] = [];
+		if (content.length) {
+			lines.push("");
+			const status = this.isPartial
+				? theme.fg("accent", "◦ ")
+				: this.result?.isError
+					? theme.fg("error", "✗ ")
+					: theme.fg("muted", "• ");
+			const first = " ".repeat(pad) + (marker ? status : "");
+			const indent = " ".repeat(pad + marker);
+			for (const [i, line] of content.entries()) lines.push((i ? indent : first) + line);
 		}
-
-		if (this.hasRendererDefinition() && this.getRenderShell() === "self") {
-			const contentLines = this.selfRenderContainer.render(width);
-			this.selfRenderHeight = contentLines.length;
-			if (contentLines.length === 0 && this.imageComponents.length === 0) {
-				this.selfLines = undefined;
-				return [];
-			}
-			if (this.imageComponents.length === 0 && this.selfLines?.source === contentLines) return this.selfLines.lines;
-
-			const lines: string[] = [];
-			if (contentLines.length > 0) {
-				lines.push("");
-				// Append in a loop: spreading hundreds of thousands of wrapped lines exceeds V8's argument limit.
-				for (const line of contentLines) lines.push(line);
-			}
-			for (let i = 0; i < this.imageComponents.length; i++) {
-				const spacer = this.imageSpacers[i];
-				if (spacer) {
-					lines.push(...spacer.render(width));
-				}
-				const imageComponent = this.imageComponents[i];
-				if (imageComponent) {
-					lines.push(...imageComponent.render(width));
-				}
-			}
-			// Image lines depend on the image components, not on contentLines, so they are not kept.
-			this.selfLines = this.imageComponents.length === 0 ? { source: contentLines, lines } : undefined;
-			return lines;
+		// Inline images cache their own lines and can change when the transcoder loads.
+		for (const image of this.imageComponents) {
+			lines.push("");
+			for (const line of image.render(width)) lines.push(line);
 		}
-
-		return super.render(width);
+		if (!this.imageComponents.length) this.framed = { source: content, width, lines };
+		return lines;
 	}
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
-		if (!this.hasRendererDefinition() || this.getRenderShell() !== "self") return super.handleMouse(event);
-		if (event.y <= 0 || event.y > this.selfRenderHeight) return undefined;
-		return this.selfRenderContainer.handleMouse({
+		if (event.y <= 0 || event.y > this.contentHeight) return undefined;
+		const { pad, marker, inner } = this.layout(event.width);
+		if (event.x < pad || event.x >= event.width - pad) return undefined;
+		if (event.x < pad + marker) {
+			if (!this.toggleResult(event)) return undefined;
+			return {
+				handled: true,
+				target: {
+					component: this,
+					originX: event.screenX - event.x,
+					originY: event.screenY - event.y,
+					width: event.width,
+					height: event.height,
+				},
+			};
+		}
+		return super.handleMouse({
 			...event,
+			x: event.x - pad - marker,
 			y: event.y - 1,
-			height: this.selfRenderHeight,
+			width: inner,
+			height: this.contentHeight,
 		});
 	}
 
 	private updateDisplay(): void {
 		this.argsPending = false;
-		const bgFn = this.isPartial
-			? (text: string) => theme.bg("toolPendingBg", text)
-			: this.result?.isError
-				? (text: string) => theme.bg("toolErrorBg", text)
-				: (text: string) => theme.bg("toolSuccessBg", text);
+		this.framed = undefined;
+		this.clear();
 
-		let hasContent = false;
-		this.hideComponent = false;
-		if (this.hasRendererDefinition()) {
-			const renderContainer = this.getRenderShell() === "self" ? this.selfRenderContainer : this.contentBox;
-			if (renderContainer instanceof Box) {
-				renderContainer.setBgFn(bgFn);
-				renderContainer.setPaddingX(this.outputPad);
-			}
-			renderContainer.clear();
+		const callRenderer = this.getCallRenderer();
+		try {
+			const context = this.getRenderContext(this.callRendererComponent);
+			this.callRendererComponent = callRenderer?.(context.args, theme, context);
+		} catch {
+			this.callRendererComponent = undefined;
+		}
+		this.addChild(this.createResultRegion(this.callRendererComponent ?? this.createCallFallback()));
 
-			const callRenderer = this.getCallRenderer();
-			if (!callRenderer) {
-				renderContainer.addChild(this.createResultRegion(this.createCallFallback()));
-				hasContent = true;
-			} else {
-				try {
-					const context = this.getRenderContext(this.callRendererComponent);
-					const component = callRenderer(context.args, theme, context);
-					this.callRendererComponent = component;
-					renderContainer.addChild(this.createResultRegion(component));
-					hasContent = true;
-				} catch {
-					this.callRendererComponent = undefined;
-					renderContainer.addChild(this.createResultRegion(this.createCallFallback()));
-					hasContent = true;
-				}
+		if (this.result) {
+			const resultRenderer = this.getResultRenderer();
+			try {
+				this.resultRendererComponent = resultRenderer?.(
+					{ content: this.result.content as any, details: this.result.details },
+					{ expanded: this.expanded, isPartial: this.isPartial },
+					theme,
+					this.getRenderContext(this.resultRendererComponent),
+				);
+			} catch {
+				this.resultRendererComponent = undefined;
 			}
-
-			if (this.result) {
-				const resultRenderer = this.getResultRenderer();
-				if (!resultRenderer) {
-					const component = this.createResultFallback();
-					if (component) {
-						renderContainer.addChild(this.createResultRegion(component));
-						hasContent = true;
-					}
-				} else {
-					try {
-						const component = resultRenderer(
-							{ content: this.result.content as any, details: this.result.details },
-							{ expanded: this.expanded, isPartial: this.isPartial },
-							theme,
-							this.getRenderContext(this.resultRendererComponent),
-						);
-						this.resultRendererComponent = component;
-						renderContainer.addChild(this.createResultRegion(component));
-						hasContent = true;
-					} catch {
-						this.resultRendererComponent = undefined;
-						const component = this.createResultFallback();
-						if (component) {
-							renderContainer.addChild(this.createResultRegion(component));
-							hasContent = true;
-						}
-					}
-				}
-			}
-		} else {
-			this.contentText.setCustomBgFn(bgFn);
-			this.contentText.setPaddingX(this.outputPad);
-			this.contentText.setText(this.formatToolExecution());
-			hasContent = true;
+			const result = this.resultRendererComponent ?? this.createResultFallback();
+			if (result) this.addChild(this.createResultRegion(result));
 		}
 
 		const previousImages = this.imageComponents;
 		const previousSources = this.imageSources;
-		for (const img of this.imageComponents) {
-			this.removeChild(img);
-		}
 		this.imageComponents = [];
 		this.imageSources = [];
-		for (const spacer of this.imageSpacers) {
-			this.removeChild(spacer);
-		}
-		this.imageSpacers = [];
 
 		if (this.result) {
 			const imageBlocks = this.result.content.filter((c) => c.type === "image");
 			const caps = getCapabilities();
 			for (const img of imageBlocks) {
 				if (caps.images && this.showImages && img.data && img.mimeType) {
-					const spacer = new Spacer(1);
-					this.addChild(spacer);
-					this.imageSpacers.push(spacer);
 					const source = { data: img.data, mimeType: img.mimeType, widthCells: this.imageWidthCells };
 					const index = this.imageComponents.length;
 					const previous = previousSources[index];
@@ -460,30 +390,12 @@ export class ToolExecutionComponent extends Container {
 					}
 					this.imageComponents.push(imageComponent);
 					this.imageSources.push(source);
-					this.addChild(imageComponent);
 				}
 			}
-		}
-
-		if (this.hasRendererDefinition() && !hasContent && this.imageComponents.length === 0) {
-			this.hideComponent = true;
 		}
 	}
 
 	private getTextOutput(): string {
 		return getRenderedTextOutput(this.result, this.showImages);
-	}
-
-	private formatToolExecution(): string {
-		let text = theme.fg("toolTitle", theme.bold(this.toolName));
-		const content = JSON.stringify(this.args, null, 2);
-		if (content) {
-			text += `\n\n${content}`;
-		}
-		const output = this.getTextOutput();
-		if (output) {
-			text += `\n${output}`;
-		}
-		return text;
 	}
 }

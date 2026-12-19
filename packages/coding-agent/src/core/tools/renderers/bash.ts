@@ -6,7 +6,7 @@
  * tool definition, so the tool's public shape is unchanged.
  */
 
-import { Box, Spacer, safeTerminalText, Text } from "@earendil-works/pi-tui";
+import { Container, safeTerminalText, Text } from "@earendil-works/pi-tui";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
 import { VisualLinePreview } from "../../../modes/interactive/components/visual-truncate.ts";
 import { theme } from "../../../modes/interactive/theme/theme.ts";
@@ -28,9 +28,9 @@ export const BASH_UPDATE_THROTTLE_MS = 100;
 
 // A decorator may replace either slot (e.g. with a background job receipt).
 // Only native pairs can also be presented as compact shell commands.
-export class ShellCall extends Box {}
+export class ShellCall extends Container {}
 
-export class ShellResult extends Box {
+export class ShellResult extends Container {
 	output = "";
 	warnings: string[] = [];
 	time = "";
@@ -72,13 +72,11 @@ function rebuildBashResultRenderComponent(
 			.split("\n")
 			.map((line) => theme.fg("text", line))
 			.join("\n");
-		const body = new Box(2, 0);
-		component.addChild(body);
 
 		if (options.expanded) {
-			body.addChild(new Text(styledOutput, 0, 0));
+			component.addChild(new Text(styledOutput, 0, 0));
 		} else {
-			body.addChild(
+			component.addChild(
 				new VisualLinePreview({
 					text: styledOutput,
 					maxVisualLines: BASH_PREVIEW_LINES,
@@ -106,7 +104,7 @@ function rebuildBashResultRenderComponent(
 				);
 			}
 		}
-		component.addChild(new Text(theme.fg("muted", warnings.join(" · ")), 2, 0));
+		component.addChild(new Text(theme.fg("muted", warnings.join(" · ")), 0, 0));
 	}
 
 	const outcome = options.isPartial ? "" : isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
@@ -115,20 +113,17 @@ function rebuildBashResultRenderComponent(
 			? theme.fg(isError ? "error" : "muted", timerText.replace(/^Took /, "").toLowerCase())
 			: "";
 		const exit = exitCode ? theme.fg("muted", ` · exit ${exitCode}`) : "";
-		component.addChild(new Text([outcome, time].filter(Boolean).join(" ") + exit, 2, 0));
+		component.addChild(new Text([outcome, time].filter(Boolean).join(" ") + exit, 0, 0));
 	}
-	component.addChild(new Spacer(1));
 }
 
 /** Shell renderers are shared by bash and powershell, which differ only in the prompt they display. */
 export function createShellRenderers(prompt: string): ToolRenderers {
 	return {
-		renderShell: "self",
 		renderCall(rawArgs, theme, context) {
 			const args = rawArgs as { command?: unknown; timeout?: unknown } | undefined;
 			startToolTimer(context);
-			const component = new ShellCall(context.outputPad, 0, (line) => theme.bg("toolPendingBg", line));
-			component.addChild(new Spacer(1));
+			const component = new ShellCall();
 			const command = str(args?.command);
 			component.addChild(
 				command === null
@@ -142,7 +137,7 @@ export function createShellRenderers(prompt: string): ToolRenderers {
 							"muted",
 							`timeout ${typeof args.timeout === "number" && Number.isFinite(args.timeout) ? args.timeout : "[invalid arg]"}s`,
 						),
-						2,
+						0,
 						0,
 					),
 				);
@@ -150,11 +145,7 @@ export function createShellRenderers(prompt: string): ToolRenderers {
 		},
 		renderResult(result, options, _theme, context) {
 			const timerText = toolTimerText(context, options.isPartial);
-			const component =
-				context.lastComponent instanceof ShellResult
-					? context.lastComponent
-					: new ShellResult(0, 0, (line) => theme.bg("toolPendingBg", line));
-			component.setPaddingX(context.outputPad);
+			const component = context.lastComponent instanceof ShellResult ? context.lastComponent : new ShellResult();
 			rebuildBashResultRenderComponent(
 				component,
 				result as any,

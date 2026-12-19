@@ -57,6 +57,7 @@ export function withBuiltInRenderers<TDefinition extends ToolRenderers>(
 	if (!builtIn) return definition;
 	return {
 		...definition,
+		renderShell: definition.renderShell ?? (definition.renderCall ? undefined : builtIn.renderShell),
 		renderCall: definition.renderCall ?? builtIn.renderCall,
 		renderResult: definition.renderResult ?? builtIn.renderResult,
 	};

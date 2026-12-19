@@ -205,7 +205,8 @@ function createEditCallRenderer(local: boolean): NonNullable<ToolDefinition<any,
 }
 
 // Fallback and remote renderers can show the recorded diff without touching the local workspace.
-export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
+export const editRenderers: Pick<ToolDefinition<any, any>, "renderShell" | "renderCall" | "renderResult"> = {
+	renderShell: "self",
 	renderCall: createEditCallRenderer(false),
 	renderResult(result, _options, theme, context) {
 		const callComponent = context.state.callComponent;

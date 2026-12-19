@@ -104,6 +104,34 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain("custom result");
 	});
 
+	test.each([false, true])(
+		"uses the same unboxed status markers with or without a definition (registered=%s)",
+		(registered) => {
+			const row = new ToolExecutionComponent(
+				"sample",
+				"id",
+				{},
+				{},
+				registered ? createBaseToolDefinition("sample") : undefined,
+				createFakeTui(),
+				"/",
+			);
+			const lines = () => row.render(40).map((line) => stripAnsi(line).trimEnd());
+			expect(lines()).toEqual(["", " ◦ sample"]);
+			const content = [{ type: "text", text: "detail" }];
+			row.updateResult({ content, isError: false });
+			expect(lines()).toEqual(["", " • sample", "   detail"]);
+			expect(row.render(40)).toBe(row.render(40));
+			row.updateResult({ content, isError: true });
+			expect(lines()).toEqual(["", " ✗ sample", "   detail"]);
+			for (const width of [1, 3, 10, 40]) {
+				const rows = row.render(width);
+				expect(rows.every((line) => visibleWidth(line) <= width)).toBe(true);
+				expect(rows.join("")).not.toMatch(/\x1b\[48[;:]/);
+			}
+		},
+	);
+
 	test("self-rendered empty tool rows take no layout space", () => {
 		const toolDefinition: ToolDefinition = {
 			...createBaseToolDefinition(),
@@ -151,7 +179,7 @@ describe("ToolExecutionComponent parity", () => {
 		);
 		component.updateResult({ content: [], details: { diff: "+1 after", firstChangedLine: 1 }, isError: false });
 		const rendered = stripAnsi(component.render(120).join("\n"));
-		expect(rendered).toContain("Edited");
+		expect(rendered.trim()).toMatch(/^• Edited README.md/);
 		expect(rendered).toContain("README.md");
 		expect(rendered).not.toContain(":1");
 	});
@@ -334,21 +362,19 @@ describe("ToolExecutionComponent parity", () => {
 		}
 		const lines = row.render(100).map(stripAnsi);
 		expect(lines.find((line) => line.includes('printf "second line"'))?.trimEnd()).toBe(
-			`${" ".repeat(prompt.length + 2)}printf "second line"`,
+			`${" ".repeat(prompt.length + 4)}printf "second line"`,
 		);
 		row.setExpanded(true);
 		expect(stripAnsi(row.render(100).join("\n"))).toContain(output.split("\n")[0]);
 		row.updateResult({ content: [{ type: "text", text: "first\n\nsecond\n" }], isError: false, durationMs: 2400 });
 		expect(row.render(100).map((line) => stripAnsi(line).trimEnd())).toEqual([
 			"",
-			"",
-			` ${prompt} printf "quoted value" | sort`,
-			`${" ".repeat(prompt.length + 2)}printf "second line"`,
+			` • ${prompt} printf "quoted value" | sort`,
+			`${" ".repeat(prompt.length + 4)}printf "second line"`,
 			"   first",
 			"",
 			"   second",
 			"   ✓ 2.4s",
-			"",
 		]);
 		row.updateResult({
 			content: [{ type: "text", text: "Command timed out after 15 seconds" }],
@@ -600,12 +626,12 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		const pending = stripAnsi(component.render(120).join("\n"));
-		expect(pending).toContain("write README.md");
+		expect(pending).toContain("◦ Writing README.md");
 		expect(pending).toMatch(/\bone\b/);
 
 		component.updateArgs({ path: "README.md", content: "one\ntwo\n" });
 		const streaming = stripAnsi(component.render(120).join("\n"));
-		expect(streaming).toContain("write README.md");
+		expect(streaming).toContain("◦ Writing README.md");
 		expect(streaming).toMatch(/\btwo\b/);
 		expect(streaming).not.toContain("3 +");
 
@@ -614,7 +640,7 @@ describe("ToolExecutionComponent parity", () => {
 			false,
 		);
 		const complete = stripAnsi(component.render(120).join("\n"));
-		expect(complete).toContain("write README.md");
+		expect(complete).toContain("• Wrote README.md");
 		expect(complete).not.toContain("Successfully wrote");
 	});
 
