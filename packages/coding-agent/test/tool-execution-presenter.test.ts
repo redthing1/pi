@@ -1,4 +1,11 @@
-import { Container, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	Container,
+	resetCapabilitiesCache,
+	setCapabilities,
+	Text,
+	type TUI,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import stripAnsi from "strip-ansi";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import type { ToolRenderers } from "../src/core/extensions/types.ts";
@@ -44,9 +51,68 @@ function createHarness(compactExploration = true, overrides: Record<string, Tool
 	};
 }
 const result = (text: string) => ({ content: [{ type: "text" as const, text }], isError: false });
+const png = {
+	type: "image",
+	mimeType: "image/png",
+	data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+};
 
 describe("interactive tool presentation", () => {
 	beforeAll(() => initTheme("dark"));
+	test.each([true, false])("omits line ranges only for returned images (compact=%s)", (compact) => {
+		const h = createHarness(compact);
+		const args = { path: "/work/project/ui/after.png", offset: 1, limit: 1 };
+		h.presenter.start("read", "text", { ...args, path: "text.png" });
+		h.presenter.finish("text", result("text"));
+		h.presenter.start("read", "image", args);
+		h.presenter.finish("image", {
+			content: [{ type: "text", text: "Read image file /work/project/ui/after.png [image/png]" }, png],
+			details: { imageUnsupportedByModel: "text-only" },
+			isError: false,
+		});
+		h.presenter.setShowImages(false);
+		const collapsed = h.render();
+		expect(collapsed).toContain(compact ? "Read text.png:1-1, after.png" : "read /work/project/ui/after.png");
+		expect(collapsed).toContain("text.png:1-1");
+		expect(collapsed).not.toContain("after.png:");
+		expect(collapsed).toContain("text-only");
+		h.expand();
+		expect(h.render()).toContain(args.path);
+		expect(h.render()).not.toContain("after.png:");
+		const [image] = h.presenter.inspectableTools();
+		expect(image.toolCallId).toBe("image");
+		const inspector = new ToolInspector(
+			[image],
+			() => 10,
+			() => {},
+		);
+		const detail = stripAnsi(inspector.render(100).join("\n"));
+		expect(detail).toContain("image/png");
+		expect(detail).not.toContain("after.png:");
+	});
+
+	test.each(["kitty", "iterm2"] as const)("keeps the %s preview with its own read across image toggles", (images) => {
+		setCapabilities({ images, trueColor: true, hyperlinks: false });
+		try {
+			const h = createHarness();
+			for (const name of ["a", "b", "c"]) h.presenter.start("read", name, { path: `dir/${name}` });
+			h.presenter.finish("c", result("last"));
+			h.presenter.finish("b", { content: [png], isError: false });
+			h.presenter.finish("a", result("first"));
+			const rows = h.container
+				.render(80)
+				.map((line) => (line.includes(png.data) ? "<image>" : stripAnsi(line).trim()));
+			expect(rows.filter(Boolean)).toEqual(["• Explored", "└ Read a", "Read b", "<image>", "Read c"]);
+			h.presenter.setShowImages(false);
+			expect(h.render()).toContain("Read a, b, c");
+			expect(h.render()).not.toContain(png.data);
+			h.presenter.setShowImages(true);
+			expect(h.container.render(80).join("\n")).toContain(png.data);
+		} finally {
+			resetCapabilitiesCache();
+		}
+	});
+
 	test("keeps all reads selectable without rebuilding earlier results or expanding their bodies", () => {
 		const render = vi.spyOn(readRenderers, "renderResult");
 		try {

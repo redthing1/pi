@@ -17,6 +17,7 @@ export type { ToolRenderers };
 
 import { formatToolCallWithArgs, getTextOutput as getRenderedTextOutput } from "../../../core/tools/render-utils.ts";
 import { ShellCall, ShellResult } from "../../../core/tools/renderers/bash.ts";
+import { readRenderers } from "../../../core/tools/renderers/read.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
@@ -48,6 +49,7 @@ export interface ToolExecutionSnapshot {
 }
 
 export class ToolExecutionComponent extends Container {
+	onInvalidate?: () => void;
 	private contentBox: Box;
 	private contentText: Text;
 	private contentTextRegion: MouseRegion;
@@ -136,9 +138,21 @@ export class ToolExecutionComponent extends Container {
 		return this.toolDefinition?.renderShell ?? "default";
 	}
 
+	private get displayArgs() {
+		// Image reads ignore line ranges. Keep the original call intact, including for custom renderers.
+		if (
+			this.toolName === "read" &&
+			this.usesRenderers(readRenderers) &&
+			this.result?.content.some((block) => block.type === "image")
+		) {
+			return { ...this.args, offset: undefined, limit: undefined };
+		}
+		return this.args;
+	}
+
 	private getRenderContext(lastComponent: Component | undefined): ToolRenderContext {
 		return {
-			args: this.args,
+			args: this.displayArgs,
 			toolCallId: this.toolCallId,
 			invalidate: () => {
 				this.invalidate();
@@ -257,6 +271,10 @@ export class ToolExecutionComponent extends Container {
 		return this.outputPad;
 	}
 
+	get inlineImages(): readonly Image[] {
+		return this.imageComponents;
+	}
+
 	get started(): boolean {
 		return this.executionStarted;
 	}
@@ -265,7 +283,7 @@ export class ToolExecutionComponent extends Container {
 		return {
 			toolName: this.toolName,
 			toolCallId: this.toolCallId,
-			args: this.args,
+			args: this.displayArgs,
 			result: this.result,
 			isPartial: this.isPartial,
 			argsComplete: this.argsComplete,
@@ -275,6 +293,7 @@ export class ToolExecutionComponent extends Container {
 	override invalidate(): void {
 		super.invalidate();
 		this.updateDisplay();
+		this.onInvalidate?.();
 	}
 
 	override render(width: number): readonly string[] {
@@ -351,7 +370,8 @@ export class ToolExecutionComponent extends Container {
 				hasContent = true;
 			} else {
 				try {
-					const component = callRenderer(this.args, theme, this.getRenderContext(this.callRendererComponent));
+					const context = this.getRenderContext(this.callRendererComponent);
+					const component = callRenderer(context.args, theme, context);
 					this.callRendererComponent = component;
 					renderContainer.addChild(this.createResultRegion(component));
 					hasContent = true;

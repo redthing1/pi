@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- Image reads stay in the exploration summary, with inline previews and no line numbers.
 - Fixed Tab running a selected slash command when bound to both autocomplete and follow-up.
 - Restored the working indicator and extension progress when inference continues in the same turn after automatic compaction.
 - Fixed an interactive crash when an extension shortcut throws synchronously.

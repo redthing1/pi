@@ -39,20 +39,26 @@ export class ExplorationGroupComponent extends ToolGroup {
 		const lines = ["", formatExplorationHeader(snapshots, width)];
 		this.targets = [];
 		const rows = formatExplorationRows(snapshots, this.expanded);
+		let canPack = false;
 		for (const [i, row] of rows.entries()) {
+			const tool = this.tools[i];
 			const read = snapshots[i].toolName === "read";
-			// Pack adjacent names only when the next one fits. Keep hit targets tied to the actual calls.
-			const previous = lines.at(-1)!;
-			const x = visibleWidth(previous) + 2;
-			if (read && snapshots[i - 1]?.toolName === "read" && x + visibleWidth(row) <= width) {
-				lines[lines.length - 1] = previous + theme.fg("muted", ", ") + row;
-				this.targets.push({ y: lines.length - 1, end: lines.length, x, tool: this.tools[i] });
-				continue;
+			// An inline preview always has its own caption, even between two short filenames.
+			const packable = read && tool.inlineImages.length === 0;
+			if (canPack && packable) {
+				const previous = lines.at(-1)!;
+				const x = visibleWidth(previous) + 2;
+				if (x + visibleWidth(row) <= width) {
+					lines[lines.length - 1] = previous + theme.fg("muted", ", ") + row;
+					this.targets.push({ y: lines.length - 1, end: lines.length, x, tool });
+					continue;
+				}
 			}
+			canPack = packable;
 			const y = lines.length;
 			const label = read ? `${theme.fg("toolTitle", theme.bold("Read"))} ${row}` : row;
-			lines.push(...renderCompactExplorationRow(label, width, i === 0));
-			this.targets.push({ y, end: lines.length, x: 0, tool: this.tools[i] });
+			lines.push(...renderCompactExplorationRow(label, width, i === 0, tool.inlineImages));
+			this.targets.push({ y, end: lines.length, x: 0, tool });
 		}
 		return lines;
 	}

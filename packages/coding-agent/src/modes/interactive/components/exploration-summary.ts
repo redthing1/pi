@@ -78,7 +78,8 @@ export function formatExplorationRows(snapshots: ToolExecutionSnapshot[], expand
 		if (info?.fullOutputError) row += theme.fg("warning", " · full output unavailable");
 		if (expanded && typeof info?.fullOutputPath === "string")
 			row += theme.fg("muted", ` · ${safeTerminalLabel(info.fullOutputPath)}`);
-		if (info?.imageUnsupportedByModel) row += theme.fg("warning", " · unsupported image");
+		if (typeof info?.imageUnsupportedByModel === "string")
+			row += theme.fg("warning", ` · ${safeTerminalLabel(info.imageUnsupportedByModel)} cannot view images`);
 		if (snapshot.result?.isError) {
 			const diagnostic = textOutput(snapshot).trim().split("\n", 1)[0];
 			if (diagnostic) row += theme.fg("error", ` · ${truncateToWidth(safeTerminalLabel(diagnostic), 120)}`);

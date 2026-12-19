@@ -15,8 +15,7 @@ type ToolResult = Parameters<ToolExecutionComponent["updateResult"]>[0];
 function groupType(tool: ToolExecutionComponent, compactExploration: boolean) {
 	const snapshot = tool.getPresentationSnapshot();
 	const { toolName } = snapshot;
-	// Keep inline images in the native renderer, including its terminal protocol and sizing.
-	if (snapshot.result?.content.some((block) => block.type === "image")) return;
+	if (toolName !== "read" && snapshot.result?.content.some((block) => block.type === "image")) return;
 	if (isExplorationToolName(toolName)) {
 		return compactExploration && tool.usesRenderers(explorationRenderers[toolName])
 			? ExplorationGroupComponent
@@ -76,6 +75,8 @@ export class ToolExecutionPresenter {
 		}
 
 		component = this.createComponent(toolName, toolCallId, args, argsComplete);
+		// A preview can finish loading after the result has settled and its group has been cached.
+		component.onInvalidate = () => this.groups.get(component)?.refresh();
 		this.pending.set(toolCallId, component);
 		this.container.addChild(component);
 		this.place(component);
