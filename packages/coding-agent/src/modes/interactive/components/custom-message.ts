@@ -1,9 +1,17 @@
 import type { TextContent } from "@earendil-works/pi-ai";
-import type { Component } from "@earendil-works/pi-tui";
-import { Box, Container, Markdown, type MarkdownTheme, Spacer, Text } from "@earendil-works/pi-tui";
+import {
+	Box,
+	type Component,
+	Markdown,
+	type MarkdownTheme,
+	Spacer,
+	Text,
+	type TuiMouseEvent,
+} from "@earendil-works/pi-tui";
 import type { MarkdownTransformer, MessageRenderer } from "../../../core/extensions/types.ts";
 import type { CustomMessage } from "../../../core/messages.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
+import { ExpandableRow } from "./expandable-row.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 
@@ -11,13 +19,12 @@ import { createMarkdownTransform } from "./markdown-transform.ts";
  * Component that renders a custom message entry from extensions.
  * Uses distinct styling to differentiate from user messages.
  */
-export class CustomMessageComponent extends Container {
+export class CustomMessageComponent extends ExpandableRow {
 	private message: CustomMessage<unknown>;
 	private customRenderer?: MessageRenderer;
 	private box: Box;
 	private customComponent?: Component;
 	private markdownTheme: MarkdownTheme;
-	private _expanded = false;
 	private outputPad: number;
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private messageId?: string;
@@ -46,29 +53,21 @@ export class CustomMessageComponent extends Container {
 		// Create box with purple background (used for default rendering)
 		this.box = new Box(1, 1, (t) => theme.bg("customMessageBg", t));
 
-		this.rebuild();
+		this.updateDisplay();
 	}
 
-	setExpanded(expanded: boolean): void {
-		if (this._expanded !== expanded) {
-			this._expanded = expanded;
-			this.rebuild();
-		}
+	override handleMouse(event: TuiMouseEvent) {
+		return this.customRenderer ? super.handleMouse(event) : undefined;
 	}
 
 	setOutputPad(outputPad: number): void {
 		if (this.outputPad !== outputPad) {
 			this.outputPad = outputPad;
-			this.rebuild();
+			this.updateDisplay();
 		}
 	}
 
-	override invalidate(): void {
-		super.invalidate();
-		this.rebuild();
-	}
-
-	private rebuild(): void {
+	protected updateDisplay(): void {
 		// Remove previous content component
 		if (this.customComponent) {
 			this.removeChild(this.customComponent);
@@ -81,7 +80,7 @@ export class CustomMessageComponent extends Container {
 			try {
 				const component = this.customRenderer(
 					this.message,
-					{ expanded: this._expanded, outputPad: this.outputPad, keyText, keyHint },
+					{ expanded: this.expanded, outputPad: this.outputPad, keyText, keyHint },
 					theme,
 				);
 				if (component) {

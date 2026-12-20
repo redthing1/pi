@@ -11,12 +11,14 @@ import { beforeAll, describe, expect, test, vi } from "vitest";
 import type { ToolRenderers } from "../src/core/extensions/types.ts";
 import { createShellRenderers } from "../src/core/tools/renderers/bash.ts";
 import { readRenderers } from "../src/core/tools/renderers/read.ts";
+import { writeRenderers } from "../src/core/tools/renderers/write.ts";
 import { ExplorationGroupComponent } from "../src/modes/interactive/components/exploration-group.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { ToolGroup } from "../src/modes/interactive/components/tool-group.ts";
 import { ToolInspector } from "../src/modes/interactive/components/tool-inspector.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { ToolExecutionPresenter } from "../src/modes/interactive/tool-execution-presenter.ts";
+import { clickRow } from "./click-row.ts";
 
 function createHarness(compactExploration = true, overrides: Record<string, ToolRenderers> = {}) {
 	const container = new Container();
@@ -59,6 +61,34 @@ const png = {
 
 describe("interactive tool presentation", () => {
 	beforeAll(() => initTheme("dark"));
+
+	test("a click expands one streaming write and keeps it expanded through completion", () => {
+		const h = createHarness(true, { write: writeRenderers });
+		const args = { path: "draft.txt", content: `${"line\n".repeat(10)}first draft` };
+		h.presenter.track("write", "draft", args);
+		h.presenter.track("write", "other", { path: "other.txt", content: `${args.content} elsewhere` });
+		expect(h.render()).not.toContain("first draft");
+		clickRow(h.container, "Writing draft.txt", 6);
+		expect(h.render()).toContain("first draft");
+		expect(h.render()).not.toContain("elsewhere");
+
+		const final = { ...args, content: `${args.content}\nlast line` };
+		h.presenter.track("write", "draft", final);
+		expect(h.render()).toContain("last line");
+		h.presenter.completePendingArguments();
+		h.presenter.start("write", "draft", final);
+		h.presenter.finish("draft", result("ok"));
+		expect(h.render()).toContain("last line");
+		clickRow(h.container, "Wrote draft.txt");
+		expect(h.render()).not.toContain("last line");
+		h.expand();
+		expect(h.render()).toContain("elsewhere");
+		clickRow(h.container, "Writing other.txt");
+		h.presenter.finish("other", result("ok"));
+		expect(h.render()).not.toContain("elsewhere");
+		expect(h.render()).toContain("last line");
+	});
+
 	test.each([true, false])("omits line ranges only for returned images (compact=%s)", (compact) => {
 		const h = createHarness(compact);
 		const args = { path: "/work/project/ui/after.png", offset: 1, limit: 1 };
@@ -166,6 +196,17 @@ describe("interactive tool presentation", () => {
 		expect(stripAnsi(inspector.render(36)[0])).toMatch(/read .*….*test\/文.ts/);
 	});
 
+	test("keeps a clicked command open as adjacent commands finish", () => {
+		const h = createHarness();
+		for (const id of ["one", "two", "three"]) h.presenter.start("bash", id, { command: `echo ${id}` });
+		h.presenter.update("two", result("progress\nmore"), true);
+		clickRow(h.container, "Running echo two");
+		expect(h.render()).toContain("progress");
+		for (const id of ["one", "three", "two"]) h.presenter.finish(id, result(`detail-${id}\ndone`));
+		expect(h.render()).toContain("detail-two");
+		expect(h.render()).not.toMatch(/detail-one|detail-three/);
+	});
+
 	test("joins adjacent successes in call order and keeps failures and messages separate", () => {
 		const h = createHarness();
 		for (const name of ["one", "two", "three", "fail", "four"])
@@ -188,6 +229,14 @@ describe("interactive tool presentation", () => {
 		for (const width of [12, 24, 40, 120]) {
 			for (const line of h.container.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 		}
+	});
+
+	test.each([true, false])("keeps a search open when it becomes a failed command (compact=%s)", (compact) => {
+		const h = createHarness(compact);
+		h.presenter.start("bash", "search", { command: "rg needle src" });
+		clickRow(h.container, compact ? "Exploring" : "rg needle");
+		h.presenter.finish("search", { ...result("first error\na\nb\nc\nd\ne"), isError: true });
+		expect(h.render()).toContain("first error");
 	});
 
 	test("preserves warnings, failed searches and multiline command detail", () => {

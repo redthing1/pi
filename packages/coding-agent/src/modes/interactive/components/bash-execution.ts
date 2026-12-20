@@ -14,6 +14,7 @@ import { stripAnsi } from "../../../utils/ansi.ts";
 import { theme } from "../theme/theme.ts";
 import { renderCompactExplorationBlock } from "./compact-exploration-render.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
+import { ExpandableRow } from "./expandable-row.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { formatBashExplorationSummary } from "./shell-exploration-summary.ts";
 import { truncateToVisualLines } from "./visual-truncate.ts";
@@ -26,7 +27,7 @@ export interface BashExecutionOptions {
 	compactExploration?: boolean;
 }
 
-export class BashExecutionComponent extends Container {
+export class BashExecutionComponent extends ExpandableRow {
 	private command: string;
 	private outputLines: string[] = [];
 	private status: "running" | "complete" | "cancelled" | "error" = "running";
@@ -35,7 +36,6 @@ export class BashExecutionComponent extends Container {
 	private truncationResult?: TruncationResult;
 	private fullOutputPath?: string;
 	private fullOutputError?: string;
-	private expanded = false;
 	private contentContainer: Container;
 	private compactExploration: boolean;
 	/** `dim` marks `!!` commands, whose output is excluded from the model context. */
@@ -73,14 +73,6 @@ export class BashExecutionComponent extends Container {
 		this.updateDisplay();
 	}
 
-	/**
-	 * Set whether the output is expanded (shows full output) or collapsed (preview only).
-	 */
-	setExpanded(expanded: boolean): void {
-		this.expanded = expanded;
-		this.updateDisplay();
-	}
-
 	setCompactExploration(compact: boolean): void {
 		this.compactExploration = compact;
 		this.updateDisplay();
@@ -88,11 +80,6 @@ export class BashExecutionComponent extends Container {
 
 	setOutputPad(outputPad: number): void {
 		this.outputPad = outputPad;
-		this.updateDisplay();
-	}
-
-	override invalidate(): void {
-		super.invalidate();
 		this.updateDisplay();
 	}
 
@@ -151,7 +138,7 @@ export class BashExecutionComponent extends Container {
 		this.updateDisplay();
 	}
 
-	private updateDisplay(): void {
+	protected updateDisplay(): void {
 		// Apply truncation for LLM context limits (same limits as bash tool)
 		const fullOutput = this.outputLines.join("\n");
 		const contextTruncation = truncateTail(fullOutput, {

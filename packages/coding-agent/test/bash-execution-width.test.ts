@@ -9,6 +9,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { clickRow } from "./click-row.ts";
 
 /** Minimal TUI stub that only exposes terminal.columns */
 function createTuiStub(columns: number): { columns: number; stub: any } {
@@ -34,6 +35,19 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 	beforeAll(() => {
 		initTheme(undefined, false);
 	});
+	it("toggles a user command while it streams and after it finishes", () => {
+		const component = new BashExecutionComponent("example", createTuiStub(80).stub);
+		component.appendOutput(`first line\n${"more\n".repeat(22)}`);
+		const text = () => stripAnsi(component.render(80).join("\n"));
+		expect(text()).not.toContain("first line");
+		clickRow(component, "$ example");
+		component.appendOutput("last line");
+		component.setComplete(0, false);
+		expect(text()).toMatch(/first line.*last line/s);
+		clickRow(component, "last line");
+		expect(text()).not.toContain("first line");
+	});
+
 	it("renders streaming controls and compact shell labels as data", () => {
 		const control = "\x07\x1b]52;c;fixture\x07\x85";
 		for (const compact of [false, true]) {

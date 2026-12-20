@@ -1,37 +1,19 @@
-import type { Box, TuiMouseEvent } from "@earendil-works/pi-tui";
+import { type Component, MouseRegion, Text } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, test } from "vitest";
 import type { MarkdownTransformContext, MarkdownTransformer } from "../src/core/extensions/types.ts";
 import { BranchSummaryMessageComponent } from "../src/modes/interactive/components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "../src/modes/interactive/components/compaction-summary-message.ts";
+import { CustomEntryComponent } from "../src/modes/interactive/components/custom-entry.ts";
+import { CustomMessageComponent } from "../src/modes/interactive/components/custom-message.ts";
 import { SkillInvocationMessageComponent } from "../src/modes/interactive/components/skill-invocation-message.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { clickRow } from "./click-row.ts";
 
 const WIDTH = 80;
 
-function renderText(component: Box): string {
+function renderText(component: Component): string {
 	return stripAnsi(component.render(WIDTH).join("\n"));
-}
-
-function clickRow(component: Box, marker: string): void {
-	const lines = component.render(WIDTH);
-	const row = lines.findIndex((line) => stripAnsi(line).includes(marker));
-	expect(row).toBeGreaterThanOrEqual(0);
-	const event: TuiMouseEvent = {
-		type: "click",
-		button: "left",
-		x: 2,
-		y: row,
-		screenX: 2,
-		screenY: row,
-		width: WIDTH,
-		height: lines.length,
-		shift: false,
-		alt: false,
-		ctrl: false,
-		clickCount: 1,
-	};
-	expect(component.handleMouse(event)?.handled).toBe(true);
 }
 
 describe("collapsible message components", () => {
@@ -80,6 +62,27 @@ describe("collapsible message components", () => {
 		expect(renderText(component)).toContain("skill details");
 		clickRow(component, "[skill]");
 		expect(renderText(component)).not.toContain("skill details");
+	});
+
+	test("lets extension controls handle clicks before toggling a message or entry", () => {
+		const render = (_: unknown, { expanded }: { expanded: boolean }) =>
+			new MouseRegion(new Text(expanded ? "details" : "summary", 0, 0), (event) =>
+				event.x === 1 ? { handled: true } : undefined,
+			);
+		const message = new CustomMessageComponent(
+			{ role: "custom", customType: "test", content: "", display: true, timestamp: 0 },
+			render,
+		);
+		const entry = new CustomEntryComponent(
+			{ type: "custom", customType: "test", id: "1", parentId: null, timestamp: new Date(0).toISOString() },
+			render,
+		);
+		for (const component of [message, entry]) {
+			clickRow(component, "summary", 1);
+			clickRow(component, "summary");
+			clickRow(component, "details");
+			expect(renderText(component)).toContain("summary");
+		}
 	});
 
 	describe("Markdown transformers", () => {

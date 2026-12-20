@@ -1,13 +1,4 @@
-import {
-	type Component,
-	Container,
-	getCapabilities,
-	Image,
-	MouseRegion,
-	Text,
-	type TUI,
-	type TuiMouseEvent,
-} from "@earendil-works/pi-tui";
+import { type Component, getCapabilities, Image, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../core/extensions/types.ts";
 
 /** What this component needs from a tool: how to draw it, without executing it. */
@@ -18,6 +9,7 @@ import { ShellCall, ShellResult } from "../../../core/tools/renderers/bash.ts";
 import { readRenderers } from "../../../core/tools/renderers/read.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
+import { ExpandableRow } from "./expandable-row.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 
 const FALLBACK_PREVIEW_LINES = 10;
@@ -46,7 +38,7 @@ export interface ToolExecutionSnapshot {
 	argsComplete: boolean;
 }
 
-export class ToolExecutionComponent extends Container {
+export class ToolExecutionComponent extends ExpandableRow {
 	onInvalidate?: () => void;
 	private contentHeight = 0;
 	private framed?: { source: readonly string[]; width: number; lines: string[] };
@@ -59,7 +51,6 @@ export class ToolExecutionComponent extends Container {
 	private toolName: string;
 	private toolCallId: string;
 	private args: any;
-	private expanded = false;
 	private showImages: boolean;
 	private imageWidthCells: number;
 	private outputPad: number;
@@ -161,16 +152,6 @@ export class ToolExecutionComponent extends Container {
 		return new Text(text, 0, 0);
 	}
 
-	private toggleResult(event: TuiMouseEvent) {
-		if (!this.result || event.type !== "click" || event.button !== "left") return undefined;
-		this.setExpanded(!this.expanded);
-		return { handled: true };
-	}
-
-	private createResultRegion(component: Component): MouseRegion {
-		return new MouseRegion(component, (event) => this.toggleResult(event));
-	}
-
 	/**
 	 * Show new partial arguments. Applied at the next render, so a call streaming many argument deltas between two
 	 * frames runs its renderer once per frame, not once per delta (#9265).
@@ -197,12 +178,6 @@ export class ToolExecutionComponent extends Container {
 	updateResult(result: ToolExecutionResultSnapshot, isPartial = false): void {
 		this.result = result;
 		this.isPartial = isPartial;
-		this.updateDisplay();
-	}
-
-	setExpanded(expanded: boolean): void {
-		if (this.expanded === expanded) return;
-		this.expanded = expanded;
 		this.updateDisplay();
 	}
 
@@ -260,9 +235,8 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	override invalidate(): void {
-		super.invalidate();
 		for (const image of this.imageComponents) image.invalidate();
-		this.updateDisplay();
+		super.invalidate();
 		this.onInvalidate?.();
 	}
 
@@ -302,24 +276,12 @@ export class ToolExecutionComponent extends Container {
 		return lines;
 	}
 
-	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
-		if (event.y <= 0 || event.y > this.contentHeight) return undefined;
+	override handleMouse(event: TuiMouseEvent) {
+		if (event.y > this.contentHeight) return undefined;
 		const { pad, marker, inner } = this.layout(event.width);
 		if (event.x < pad || event.x >= event.width - pad) return undefined;
-		if (event.x < pad + marker) {
-			if (!this.toggleResult(event)) return undefined;
-			return {
-				handled: true,
-				target: {
-					component: this,
-					originX: event.screenX - event.x,
-					originY: event.screenY - event.y,
-					width: event.width,
-					height: event.height,
-				},
-			};
-		}
-		return super.handleMouse({
+		if (event.x < pad + marker) return this.handleRowMouse(event);
+		return this.handleRowMouse(event, {
 			...event,
 			x: event.x - pad - marker,
 			y: event.y - 1,
@@ -328,7 +290,7 @@ export class ToolExecutionComponent extends Container {
 		});
 	}
 
-	private updateDisplay(): void {
+	protected updateDisplay(): void {
 		this.argsPending = false;
 		this.framed = undefined;
 		this.clear();
@@ -340,7 +302,7 @@ export class ToolExecutionComponent extends Container {
 		} catch {
 			this.callRendererComponent = undefined;
 		}
-		this.addChild(this.createResultRegion(this.callRendererComponent ?? this.createCallFallback()));
+		this.addChild(this.callRendererComponent ?? this.createCallFallback());
 
 		if (this.result) {
 			const resultRenderer = this.getResultRenderer();
@@ -355,7 +317,7 @@ export class ToolExecutionComponent extends Container {
 				this.resultRendererComponent = undefined;
 			}
 			const result = this.resultRendererComponent ?? this.createResultFallback();
-			if (result) this.addChild(this.createResultRegion(result));
+			if (result) this.addChild(result);
 		}
 
 		const previousImages = this.imageComponents;

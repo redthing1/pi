@@ -4060,9 +4060,11 @@ export class InteractiveMode {
 	}
 
 	private createBashExecutionComponent(command: string, excludeFromContext = false): BashExecutionComponent {
-		return new BashExecutionComponent(command, this.ui, excludeFromContext, {
+		const component = new BashExecutionComponent(command, this.ui, excludeFromContext, {
 			compactExploration: this.settingsManager.getCompactExploration(),
 		});
+		component.setExpanded(this.toolOutputExpanded);
+		return component;
 	}
 
 	private addMessageToChat(
@@ -4082,7 +4084,6 @@ export class InteractiveMode {
 					message.fullOutputPath,
 					message.fullOutputError,
 				);
-				component.setExpanded(this.toolOutputExpanded);
 				this.chatContainer.addChild(component);
 				break;
 			}

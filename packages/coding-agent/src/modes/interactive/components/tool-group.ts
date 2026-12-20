@@ -3,7 +3,7 @@ import type { ToolExecutionComponent } from "./tool-execution.ts";
 
 /** Consecutive calls keep their execution components, even when only their summaries are visible. */
 export abstract class ToolGroup implements Component {
-	abstract readonly canJoin: boolean;
+	protected abstract readonly canJoin: boolean;
 	readonly tools: ToolExecutionComponent[] = [];
 	protected expanded = false;
 	private cached?: { width: number; lines: string[] };
@@ -11,6 +11,14 @@ export abstract class ToolGroup implements Component {
 	addTool(tool: ToolExecutionComponent): void {
 		this.tools.push(tool);
 		this.refresh();
+	}
+
+	get isExpanded(): boolean {
+		return this.expanded;
+	}
+
+	canMerge(other: ToolGroup): boolean {
+		return this.expanded === other.expanded && this.canJoin && other.canJoin;
 	}
 
 	setExpanded(expanded: boolean): void {

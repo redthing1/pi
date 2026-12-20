@@ -79,7 +79,7 @@ export class ToolExecutionPresenter {
 		component.onInvalidate = () => this.groups.get(component)?.refresh();
 		this.pending.set(toolCallId, component);
 		this.container.addChild(component);
-		this.place(component);
+		this.place(component, this.toolsExpanded());
 		return component;
 	}
 
@@ -125,7 +125,7 @@ export class ToolExecutionPresenter {
 			if (child instanceof ToolGroup || child instanceof ToolExecutionComponent) child.setImageWidthCells(width);
 	}
 
-	private place(tool: ToolExecutionComponent): void {
+	private place(tool: ToolExecutionComponent, expanded = tool.isExpanded): void {
 		const kind = groupType(tool, this.compactExploration);
 		let current = this.groups.get(tool);
 		const children = this.container.children;
@@ -135,11 +135,11 @@ export class ToolExecutionPresenter {
 			if (index < 0) return;
 			children.splice(index, 1, ...current.tools);
 			for (const member of current.tools) this.groups.delete(member);
-			for (const member of current.tools) this.place(member);
+			for (const member of current.tools) this.place(member, current.isExpanded);
 			return;
 		}
 		if (!kind) {
-			tool.setExpanded(this.toolsExpanded());
+			tool.setExpanded(expanded);
 			return;
 		}
 		current?.refresh();
@@ -148,21 +148,20 @@ export class ToolExecutionPresenter {
 		if (index < 0) return;
 		if (!current) {
 			current = new kind(this.inspect);
-			current.setExpanded(this.toolsExpanded());
+			current.setExpanded(expanded);
 			current.addTool(tool);
 			this.groups.set(tool, current);
 			children[index] = current;
 		}
-		if (!current.canJoin) return;
 		// Either neighbour can already be complete when calls finish out of order.
 		const before = children[index - 1];
-		if (before instanceof kind && before.canJoin) {
+		if (before instanceof kind && current.canMerge(before)) {
 			this.merge(before, current);
 			current = before;
 			index--;
 		}
 		const after = children[index + 1];
-		if (after instanceof kind && after.canJoin) this.merge(current, after);
+		if (after instanceof kind && current.canMerge(after)) this.merge(current, after);
 	}
 
 	private merge(left: ToolGroup, right: ToolGroup): void {

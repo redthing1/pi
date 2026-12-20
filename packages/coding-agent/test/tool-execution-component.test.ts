@@ -1,12 +1,5 @@
 import { join, resolve } from "node:path";
-import {
-	resetCapabilitiesCache,
-	setCapabilities,
-	Text,
-	type TUI,
-	type TuiMouseEvent,
-	visibleWidth,
-} from "@earendil-works/pi-tui";
+import { resetCapabilitiesCache, setCapabilities, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
@@ -19,6 +12,7 @@ import { createWriteToolDefinition } from "../src/core/tools/write.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { clickRow } from "./click-row.ts";
 
 function createBaseToolDefinition(name = "custom_tool"): ToolDefinition {
 	return {
@@ -750,26 +744,8 @@ describe("ToolExecutionComponent parity", () => {
 			{ content: [{ type: "text", text: "hidden content" }], details: undefined, isError: false },
 			false,
 		);
-		const width = 120;
-		const lines = component.render(width);
-		const resultRow = lines.findIndex((line) => stripAnsi(line).includes("notes.txt"));
-		expect(resultRow).toBeGreaterThanOrEqual(0);
-		const event: TuiMouseEvent = {
-			type: "click",
-			button: "left",
-			x: 2,
-			y: resultRow,
-			screenX: 2,
-			screenY: resultRow,
-			width,
-			height: lines.length,
-			shift: false,
-			alt: false,
-			ctrl: false,
-			clickCount: 1,
-		};
-		expect(component.handleMouse(event)?.handled).toBe(true);
-		expect(stripAnsi(component.render(width).join("\n"))).toContain("hidden content");
+		clickRow(component, "notes.txt");
+		expect(stripAnsi(component.render(120).join("\n"))).toContain("hidden content");
 	});
 
 	test("collapses ordinary read results until expanded", () => {
