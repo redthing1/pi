@@ -169,6 +169,25 @@ describe("FooterComponent width handling", () => {
 		expect(stripAnsi(footer.render(120)[0])).toBe("teleport-test:/workspace");
 	});
 
+	it("shows even a single provider when it fits and drops it before shortening the model", () => {
+		const session = createSession({
+			sessionName: "",
+			provider: "opencode-go",
+			modelId: "deepseek-v4.1-flash",
+			reasoning: true,
+			thinkingLevel: "high",
+		});
+		const footer = new FooterComponent(session, createFooterData(1));
+		const model = "deepseek-v4.1-flash • high";
+		const full = `(opencode-go) ${model}`;
+		const stats = stripAnsi(footer.render(120)[1]).split(/ {2,}/)[0];
+		const width = visibleWidth(`${stats}  ${full}`);
+		expect(stripAnsi(footer.render(width)[1])).toBe(`${stats}  ${full}`);
+		const narrow = stripAnsi(footer.render(width - 1)[1]);
+		expect(narrow).not.toContain("opencode-go");
+		expect(narrow.endsWith(model)).toBe(true);
+	});
+
 	it("keeps stats line within width for wide model and provider names", () => {
 		const width = 60;
 		const session = createSession({

@@ -281,14 +281,11 @@ export class FooterComponent implements Component {
 			rightSideWithoutProvider += ` → ${routed.model.id}${level}`;
 		}
 
-		// Prepend the provider in parentheses if there are multiple providers and there's enough room
+		// Keep the model and effort visible before spending space on the provider.
 		let rightSide = rightSideWithoutProvider;
-		if (this.footerData.getAvailableProviderCount() > 1 && state.model) {
-			rightSide = `(${state.model!.provider}) ${rightSideWithoutProvider}`;
-			if (statsLeftWidth + minPadding + visibleWidth(rightSide) > width) {
-				// Too wide, fall back
-				rightSide = rightSideWithoutProvider;
-			}
+		if (state.model?.provider) {
+			const full = `(${safeTerminalLabel(state.model.provider)}) ${rightSideWithoutProvider}`;
+			if (statsLeftWidth + minPadding + visibleWidth(full) <= width) rightSide = full;
 		}
 
 		const rightSideWidth = visibleWidth(rightSide);
