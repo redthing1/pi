@@ -269,6 +269,18 @@ describe("interactive tool presentation", () => {
 		expect(h.render(visibleWidth(header) + 2).trim()).toBe(header);
 	});
 
+	test("keeps long commands to two rows with the timer and expands the full script", () => {
+		const h = createHarness();
+		const command = `bun test ${"file.test.ts ".repeat(20)}last.test.ts`;
+		h.presenter.start("bash", "long", { command });
+		h.presenter.finish("long", { ...result("(no output)"), durationMs: 2000 });
+		const lines = h.render(42).trim().split("\n");
+		expect(lines).toHaveLength(2);
+		expect(lines[1]).toMatch(/… · 2.0s$/);
+		clickRow(h.container, "Ran bun test");
+		expect(h.render(42)).toContain("last.test.ts");
+	});
+
 	test("uses spare diagnostic rows for a single long error", () => {
 		const h = createHarness();
 		h.presenter.start("bash", "failure", { command: "sh check.sh" });
@@ -289,7 +301,9 @@ describe("interactive tool presentation", () => {
 			bash: {
 				...shell,
 				renderResult: (r, o, t, c) =>
-					r.details?.jobId ? new Text("Job 42 started", 0, 0) : shell.renderResult!(r, o, t, c),
+					r.details?.jobId
+						? Object.assign(new Text("Job 42 started", 0, 0), { replacesCall: true })
+						: shell.renderResult!(r, o, t, c),
 			},
 			read: { ...readRenderers, renderResult: () => new Text("Private renderer", 0, 0) },
 		});
@@ -301,7 +315,7 @@ describe("interactive tool presentation", () => {
 		h.presenter.finish("normal", result("ok"));
 		h.expand();
 		expect(h.render()).toMatch(/Job 42 started.*Private renderer.*Ran echo ok/s);
-		expect(h.render()).not.toMatch(/hidden|Explored/);
+		expect(h.render()).not.toMatch(/hidden|Explored|rg needle/);
 		expect(h.presenter.inspectableTools().map((tool) => tool.toolCallId)).toEqual(["normal"]);
 	});
 

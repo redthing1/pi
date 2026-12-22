@@ -426,6 +426,7 @@ export {
 } from "./core/tools/index.ts";
 export {
 	fitLabel,
+	formatCommandLines,
 	formatReadLineRange,
 	renderShellCommand,
 	startToolTimer,

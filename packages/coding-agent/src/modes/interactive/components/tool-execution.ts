@@ -43,7 +43,7 @@ export class ToolExecutionComponent extends ExpandableRow {
 	private contentHeight = 0;
 	private framed?: { source: readonly string[]; width: number; lines: string[] };
 	private callRendererComponent?: Component;
-	private resultRendererComponent?: Component;
+	private resultRendererComponent?: ReturnType<NonNullable<ToolRenderers["renderResult"]>>;
 	private rendererState: any = {};
 	private imageComponents: Image[] = [];
 	/** Inputs of imageComponents, so updateDisplay can reuse images and keep their converted PNG data. */
@@ -302,7 +302,6 @@ export class ToolExecutionComponent extends ExpandableRow {
 		} catch {
 			this.callRendererComponent = undefined;
 		}
-		this.addChild(this.callRendererComponent ?? this.createCallFallback());
 
 		if (this.result) {
 			const resultRenderer = this.getResultRenderer();
@@ -316,6 +315,12 @@ export class ToolExecutionComponent extends ExpandableRow {
 			} catch {
 				this.resultRendererComponent = undefined;
 			}
+		}
+
+		if (!this.resultRendererComponent?.replacesCall) {
+			this.addChild(this.callRendererComponent ?? this.createCallFallback());
+		}
+		if (this.result) {
 			const result = this.resultRendererComponent ?? this.createResultFallback();
 			if (result) this.addChild(result);
 		}

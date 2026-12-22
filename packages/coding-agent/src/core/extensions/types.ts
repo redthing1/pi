@@ -757,13 +757,13 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	/** Custom rendering for tool call display */
 	renderCall?: (args: Static<TParams>, theme: Theme, context: ToolRenderContext<TState, Static<TParams>>) => Component;
 
-	/** Custom rendering for tool result display */
+	/** Set replacesCall when the result also displays the tool call. */
 	renderResult?: (
 		result: AgentToolResult<TDetails>,
 		options: ToolRenderResultOptions,
 		theme: Theme,
 		context: ToolRenderContext<TState, Static<TParams>>,
-	) => Component;
+	) => Component & { replacesCall?: boolean };
 }
 
 type AnyToolDefinition = ToolDefinition<any, any, any>;

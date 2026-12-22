@@ -12,6 +12,7 @@ import {
 	Text,
 	truncateToWidth,
 	visibleWidth,
+	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
@@ -55,6 +56,38 @@ export function str(value: unknown): string | null {
 	if (typeof value === "string") return value;
 	if (value == null) return "";
 	return null;
+}
+
+interface CommandLayout {
+	label: string;
+	expanded: boolean;
+	status?: string;
+	prefix?: string;
+	indent?: number;
+}
+
+/** Keep the status with a folded command, even when it needs a second row. */
+export function formatCommandLines(command: string, width: number, layout: CommandLayout): string[] {
+	const { label, expanded, status = "", prefix = "", indent = 4 } = layout;
+	const pad = " ".repeat(indent);
+	const room = Math.max(1, width - indent);
+	let text = replaceTabs(safeTerminalText(command || "…"));
+	if (!expanded) {
+		const newline = text.indexOf("\n");
+		if (newline >= 0) text = `${text.slice(0, newline)} …`;
+		text = truncateToWidth(text, 2 * width, "…");
+	}
+	const line = `${label} ${text}${status}`;
+	if (!line.includes("\n") && visibleWidth(prefix + line) <= width) return [prefix + line];
+	const tailRoom = room - visibleWidth(status);
+	if (!expanded && tailRoom > 0 && visibleWidth(label) <= room) {
+		const [first, second, ...rest] = wrapTextWithAnsi(`${label} ${text}`, room);
+		if (!second || visibleWidth(text) <= tailRoom)
+			return [prefix + label.trimEnd(), pad + truncateToWidth(text, tailRoom, "…") + status];
+		const tail = rest.length ? `${second.trimEnd()}…` : second;
+		return [prefix + first, pad + truncateToWidth(tail, tailRoom, "…") + status];
+	}
+	return wrapTextWithAnsi(line, room).map((part, i) => truncateToWidth((i === 0 ? prefix : pad) + part, width));
 }
 
 /** Keep a shell command readable, with continuations aligned after its prompt. */

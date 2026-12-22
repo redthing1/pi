@@ -1,17 +1,7 @@
-import { safeTerminalText, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { replaceTabs } from "../../../core/tools/render-utils.ts";
+import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { formatCommandLines } from "../../../core/tools/render-utils.ts";
 import { theme } from "../theme/theme.ts";
 import { ToolGroup } from "./tool-group.ts";
-
-function append(lines: string[], width: number, prefix: string, text: string): void {
-	if (!text.includes("\n") && visibleWidth(prefix + text) <= width) {
-		lines.push(prefix + text);
-		return;
-	}
-	const indent = "    ";
-	const wrapped = wrapTextWithAnsi(text, Math.max(1, width - 4));
-	for (const [i, line] of wrapped.entries()) lines.push(truncateToWidth((i === 0 ? prefix : indent) + line, width));
-}
 
 export class CommandGroupComponent extends ToolGroup {
 	get canJoin(): boolean {
@@ -41,14 +31,10 @@ export class CommandGroupComponent extends ToolGroup {
 			if (time && (isPartial || (result?.durationMs ?? 0) >= (this.expanded ? 100 : 1000)))
 				status += muted(` · ${time}`);
 			if ((isPartial || this.expanded) && typeof timeout === "number") status += muted(` · timeout ${timeout}s`);
-			let command = typeof raw === "string" && raw ? replaceTabs(safeTerminalText(raw)) : "…";
-			if (!this.expanded) {
-				const budget = Math.max(width, 2 * (width - 4) - visibleWidth(label + status) - 1);
-				const newline = command.indexOf("\n");
-				if (newline >= 0) command = `${command.slice(0, newline)} …`;
-				command = truncateToWidth(command, budget, "…");
-			}
-			append(lines, width, multiple ? (i === 0 ? "  └ " : "    ") : "", `${label} ${command}${status}`);
+			const prefix = multiple ? (i === 0 ? "  └ " : "    ") : "";
+			const command = typeof raw === "string" ? raw : "";
+			for (const line of formatCommandLines(command, width, { label, status, expanded: this.expanded, prefix }))
+				lines.push(line);
 			const output = info?.output;
 			if (output && (this.expanded || output !== "(no output)")) {
 				const prefix = multiple ? "      " : "  └ ";
@@ -68,7 +54,10 @@ export class CommandGroupComponent extends ToolGroup {
 					lines.push(truncateToWidth(start + text, width, "…"));
 				}
 			}
-			for (const warning of info?.warnings ?? []) append(lines, width, "    ", theme.fg("warning", warning));
+			for (const warning of info?.warnings ?? []) {
+				for (const line of wrapTextWithAnsi(theme.fg("warning", warning), Math.max(1, width - 4)))
+					lines.push(truncateToWidth(`    ${line}`, width));
+			}
 		}
 		return lines;
 	}
